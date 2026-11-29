@@ -27,10 +27,13 @@ the check of the calls counts both.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 from autonmi.agent import AgentSpec, Check, PopulationContext, ToolAgent
@@ -82,6 +85,7 @@ class Record:
         default_factory=dict
     )  # simulate call id -> the budget its gain counts
     sim_budgets: dict = field(default_factory=dict)  # result key -> the same, for its analysis
+    handed: dict = field(default_factory=dict)  # result key -> its tensor, when its put was slow
     thinking_tokens: int = 0
     think_calls: list = field(default_factory=list)  # each decision call with a budget, in order
     nudges: int = 0  # times told to report after ending without a report
@@ -153,6 +157,18 @@ class Screening:
         records = {cid: Record(cid) for cid in pop.agent_ids}
         candidates = {cid: physics.candidate(physics.index_of(cid), bench) for cid in pop.agent_ids}
         pop.state["records"] = records
+        # The tools' calls to the store are awaited: on the event loop, one call that waits (on a
+        # manager of a slow node) would hold every agent of the population. A store's own async
+        # call (RadexStore's waits only for the manager of its key) or, without one, the call on
+        # threads of their own.
+        store_threads = ThreadPoolExecutor(max_workers=8, thread_name_prefix="screening-store")
+
+        async def stored(name: str, *args):
+            acall = getattr(pop.store, "a" + name, None)
+            if acall is not None:
+                return await acall(*args)
+            call = partial(getattr(pop.store, name), *args)
+            return await asyncio.get_running_loop().run_in_executor(store_threads, call)
 
         def prepare(agent_id: str, call_id: str, args: dict) -> dict:
             rec = records[agent_id]
@@ -194,6 +210,8 @@ class Screening:
                 rec.sims.append((r.info.kwargs["temperature"], r.info.kwargs["doping"], v["key"]))
                 rec.sim_seconds.append([round(v["seconds"], 4), round(v["seconds_taken"], 4)])
                 rec.kernel_calls += v.get("kernel_calls", 0)
+                if "tensor" in v:  # its put was slow: the worker handed the result over
+                    rec.handed[v["key"]] = v["tensor"]
 
         async def analyze(result_key: str) -> str:
             """Analyze a simulation's result: its score, whether it has converged, and the next conditions to try."""
@@ -205,7 +223,12 @@ class Screening:
                     raise KeyError(
                         f"{result_key} is not a result_key that simulate returned for {cid}"
                     )
-                tensor = pop.store.get_tensor(result_key)
+                if result_key in rec.handed:
+                    import numpy as np
+
+                    tensor = np.asarray(rec.handed[result_key], dtype=np.float64)
+                else:
+                    tensor = await stored("get_tensor", result_key)
             except KeyError as exc:
                 if result_key in written:
                     rec.store_misses += 1
@@ -261,7 +284,7 @@ class Screening:
                 "simulations": len(rec.sims),
                 "t": time.time(),
             }
-            pop.store.put(f"report/{cid}", value)
+            await stored("put", f"report/{cid}", value)
             rec.report = value
             return json.dumps({"saved": f"report/{cid}"})
 
@@ -372,6 +395,7 @@ class Screening:
                 "population": pop.index,
                 **({"notes": rec.notes} if bench.plan_calls else {}),
                 **({"nudges": rec.nudges} if rec.nudges else {}),
+                **({"handed": len(rec.handed)} if rec.handed else {}),  # results not read back
                 **({"kernel_calls": rec.kernel_calls} if bench.sim_kernel else {}),
                 **(
                     {

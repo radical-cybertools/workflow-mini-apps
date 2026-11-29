@@ -12,7 +12,8 @@
 # AUTONMI_DRAGON_ARGS, the site's transport and network. Dragon runs as `python -m dragon` with the
 # framework's python, which then starts the mini-app with that same python. The job writes
 # RUN/timeline (when it started, when Dragon started and ended, when it ended) for the report, and
-# exits 0 when the run's summary says ok.
+# exits 0 when the run's summary says ok. With AUTONMI_FAULT set, fault.sh pauses one of the run's
+# processes for a while (the fault-injection test).
 set -u
 run=${1:?run directory}
 fleet=${2:?fleet directory, or none}
@@ -35,8 +36,13 @@ echo "dragon ${dragon_args[*]}"
 since=$run/.since-$SLURM_JOB_ID # on the shared file system, so that every node's clean-up reads it
 touch "$since"
 mark dragon_start
+if [ -n "${AUTONMI_FAULT:-}" ]; then # the fault-injection test (fault.sh): pause one process a while
+	"$JOBS/fault.sh" "$run" "$AUTONMI_FAULT" &
+	fault=$!
+fi
 run_dragon python -m dragon "${dragon_args[@]}" "$EXAMPLE/miniapp_screening.py" --runtime dragon --run-dir "$run" "$@"
 mark dragon_end
+[ -z "${fault:-}" ] || kill "$fault" 2> /dev/null # a fault not yet started never starts
 [ "$fleet" = none ] || touch "$fleet/stop" # the model job ends; the report job makes sure
 if wait_steps 120; then
 	clean_nodes "$since"
