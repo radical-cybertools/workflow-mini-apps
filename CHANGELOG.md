@@ -50,6 +50,11 @@
   Submitting is safe to interrupt, and cancelling lets a Dragon job clean its nodes. The mini-app has
   run 1,000 and 10,000 agents; 100,000 and 300,000 are untested estimates. Its tests need no Slurm
   and no GPU.
+- **The ladder's fault injection.** With `AUTONMI_FAULT=manager@AT+FOR` or `transport@AT+FOR`, the
+  campaign job pauses one of the store's managers, or a node's Dragon transport agent, for a while
+  (`jobs/fault.sh`); `jobs/fault_report.py` says whether every population kept starting spans and
+  every agent verified. The screening tools await their calls to the store, off the event loop (the
+  store's own async calls when it has them): a call that waits holds its agent, not the population.
 
 ### Fixed
 

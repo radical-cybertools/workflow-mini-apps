@@ -130,6 +130,7 @@ below (Docker and podman pass none by default). In the site's file:
 | `AUTONMI_TIME`, `AUTONMI_TIMEOUT`, `AUTONMI_MODEL_TIME` | the campaign's time limit, the seconds its populations may run, and the model job's time limit |
 | `AUTONMI_ARGS` | more of the mini-app's options; not `--agents`, `--populations`, `--workers` or `--run-dir`, which the rung sets |
 | `AUTONMI_TAG` | a name for the run, beside the rung's, so that it does not take the rung's directories |
+| `AUTONMI_FAULT` | pause one of the run's processes for a while: see "Fault injection" |
 
 For example, the `10k` rung on one node, beside the usual two:
 `AUTONMI_NODES=1 AUTONMI_TAG=1n jobs/scale submit 10k stub`, then
@@ -218,6 +219,39 @@ python jobs/scale_report.py compare RUNS/scale-1k-stub RUNS/scale-10k-stub
 ```
 
 checks the agents both runs have, agent by agent, and exits 0 when they all match.
+
+## Fault injection
+
+The test that one slow node slows only its own share of a run. With `AUTONMI_FAULT=KIND@AT+FOR`,
+the campaign job pauses one of the run's processes AT seconds after Dragon starts, for FOR seconds,
+then lets it go on (`jobs/fault.sh`). KIND is
+
+- `manager`: one of the store's managers on the job's last node, so that the calls for its keys
+  wait;
+- `transport`: the last node's Dragon TCP transport agent, so that the node's traffic to the other
+  nodes stops.
+
+`KIND@AT+FOR:NODE` pauses one on NODE instead. It needs ssh between the job's nodes; without it,
+`fault.log` says so and nothing is paused. Run it with `--span-ratio 1`, so that every agent's spans
+are recorded:
+
+```bash
+AUTONMI_FAULT=manager@120+60 AUTONMI_TAG=mgr AUTONMI_ARGS="--span-ratio 1" jobs/scale submit 1k stub
+python jobs/fault_report.py RUNS/scale-1k-stub-mgr
+```
+
+For each population, the report gives its span starts per second before, during and after the
+pause, the longest time in which it started none (from the pause to 30 s after it), and its agents
+that ended during the pause; then how many agents were in flight at the pause, how long they took
+against the others, and how many failed. It passes (exit 0) when the run's checks pass, no agent
+failed and no population stood still for `--max-gap` seconds (10). `--at 120+60` reports the same
+window of a run without a fault, as a baseline; `--json` writes the report too.
+
+`RUN/fault.log` has the process paused, when, and every 10 s in how many samples it was found
+stopped. Dragon's managers and transport agents run again a few tenths of a second after a
+SIGSTOP, so `fault.sh` stops them again every 10 ms; they are then stopped nearly all the time.
+`fault.sh --find manager` (or `transport`), run on a node during a run, prints the process it would
+pause, and pauses nothing.
 
 ## If something goes wrong
 

@@ -27,10 +27,13 @@ the check of the calls counts both.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 from autonmi.agent import AgentSpec, Check, PopulationContext, ToolAgent
@@ -153,6 +156,18 @@ class Screening:
         records = {cid: Record(cid) for cid in pop.agent_ids}
         candidates = {cid: physics.candidate(physics.index_of(cid), bench) for cid in pop.agent_ids}
         pop.state["records"] = records
+        # The tools' calls to the store are awaited: on the event loop, one call that waits (on a
+        # manager of a slow node) would hold every agent of the population. A store's own async
+        # call (RadexStore's waits only for the manager of its key) or, without one, the call on
+        # threads of their own.
+        store_threads = ThreadPoolExecutor(max_workers=8, thread_name_prefix="screening-store")
+
+        async def stored(name: str, *args):
+            acall = getattr(pop.store, "a" + name, None)
+            if acall is not None:
+                return await acall(*args)
+            call = partial(getattr(pop.store, name), *args)
+            return await asyncio.get_running_loop().run_in_executor(store_threads, call)
 
         def prepare(agent_id: str, call_id: str, args: dict) -> dict:
             rec = records[agent_id]
@@ -205,7 +220,7 @@ class Screening:
                     raise KeyError(
                         f"{result_key} is not a result_key that simulate returned for {cid}"
                     )
-                tensor = pop.store.get_tensor(result_key)
+                tensor = await stored("get_tensor", result_key)
             except KeyError as exc:
                 if result_key in written:
                     rec.store_misses += 1
@@ -261,7 +276,7 @@ class Screening:
                 "simulations": len(rec.sims),
                 "t": time.time(),
             }
-            pop.store.put(f"report/{cid}", value)
+            await stored("put", f"report/{cid}", value)
             rec.report = value
             return json.dumps({"saved": f"report/{cid}"})
 

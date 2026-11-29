@@ -68,7 +68,9 @@ def option(cmd: str, name: str) -> str:
     return found.group(1)
 
 
-@pytest.mark.parametrize("path", sorted(p.name for p in JOBS.iterdir() if p.suffix in ("", ".sh")))
+@pytest.mark.parametrize(
+    "path", sorted(p.name for p in JOBS.iterdir() if p.is_file() and p.suffix in ("", ".sh"))
+)
 def test_each_job_script_parses(path):
     subprocess.run(["bash", "-n", str(JOBS / path)], check=True)
 
@@ -1273,3 +1275,126 @@ def test_the_campaign_fails_at_once_when_the_model_job_is_not_serving(
     r = run_job("campaign.sh", env, run, fleet, 102, "--agents", 10)
     assert r.returncode == 4 and said in r.stdout, r.stdout + r.stderr
     assert time.time() - t0 < 30 and not (tmp_path / "dragon.log").exists()
+
+
+# --- the fault injection (jobs/fault.sh, jobs/fault_report.py) -------------------------------
+
+FAULT = JOBS / "fault.sh"
+FAULT_REPORT = JOBS / "fault_report.py"
+
+
+def test_a_fault_that_is_not_kind_at_for_is_logged_and_pauses_nothing(tmp_path):
+    r = subprocess.run(
+        ["bash", str(FAULT), str(tmp_path), "manager@soon"], capture_output=True, text=True, timeout=30
+    )
+    assert r.returncode == 2
+    assert "AUTONMI_FAULT=manager@soon: not KIND@AT+FOR[:NODE]" in (tmp_path / "fault.log").read_text()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="fault.sh reads /proc")
+def test_fault_sh_pauses_a_transport_agent_for_a_while_then_lets_it_go(tmp_path):
+    me = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+    if subprocess.run(["pgrep", "-u", me, "-x", "dragon-tcp"], capture_output=True).returncode == 0:
+        pytest.skip("a Dragon transport agent of this user runs here")
+    agent = tmp_path / "dragon-tcp"  # a process named as Dragon's transport agent is
+    shutil.copy(shutil.which("sleep"), agent)
+    proc = subprocess.Popen([str(agent), "60"])
+    try:
+        (tmp_path / "timeline").write_text(f"dragon_start {time.time()}\n")
+        host = socket.gethostname().split(".")[0]
+        r = subprocess.run(
+            ["bash", str(FAULT), str(tmp_path), f"transport@0+2:{host}"],
+            capture_output=True, text=True, timeout=30,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        log = tmp_path / "fault.log"
+        states = []
+        deadline = time.time() + 20
+        while "SIGCONT" not in log.read_text() and time.time() < deadline:
+            states.append(Path(f"/proc/{proc.pid}/stat").read_text().rsplit(") ", 1)[1].split()[0])
+            time.sleep(0.05)
+        text = log.read_text()
+        assert f"SIGSTOP {proc.pid} (transport) for 2 s: the node's TCP transport agent" in text
+        assert f"SIGCONT {proc.pid}" in text and re.search(r"stopped in \d+ of \d+ samples", text)
+        assert states.count("T") > len(states) / 2  # stopped while paused
+        time.sleep(0.2)
+        assert Path(f"/proc/{proc.pid}/stat").read_text().rsplit(") ", 1)[1].split()[0] != "T"
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def fault_run(tmp_path, gap_in: str = "", ok: bool = True, failed: int = 0, pause: bool = True) -> Path:
+    """A run with a pause from t0 + 100 to t0 + 160, two populations starting a span every 0.5 s
+    from t0 to t0 + 300, but none during the pause in ``gap_in``, and an agent row each second."""
+    run = tmp_path / "run"
+    t0 = 1_800_000_000.0
+    if pause:
+        (run).mkdir()
+        (run / "fault.log").write_text(
+            f"{t0 + 100} julia SIGSTOP 42 (manager) for 60 s: a store manager, the owner of /dev/shm/DDxD\n"
+            f"{t0 + 160} julia SIGCONT 42\n"
+        )
+    else:
+        run.mkdir()
+    (run / "timeline").write_text(f"dragon_start {t0 - 20}\n")
+    (run / "summary.json").write_text(json.dumps({"ok": ok}))
+    (run / "app").mkdir()
+    for p, node in ((0, "fortran"), (1, "julia")):
+        name = f"p{p:03d}"
+        (run / "otel" / name).mkdir(parents=True)
+        lines = []
+        for i in range(600):
+            t = t0 + i * 0.5
+            if name == gap_in and t0 + 100 <= t < t0 + 160:
+                continue
+            iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + f".{int(t % 1 * 1e6):06d}Z"
+            lines.append(json.dumps({"start_time": iso, "resource": {"attributes": {"service.instance.id": f"{node}/{p}"}}}))
+        (run / "otel" / name / "spans.jsonl").write_text("\n".join(lines) + "\n")
+        rows = [
+            {"agent_id": f"a{p}-{i}", "population": p, "t_start": t0 + i, "t_end": t0 + i + 10,
+             "status": "failed" if i < failed else "done"}
+            for i in range(300)
+        ]
+        (run / "app" / f"agents-{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return run
+
+
+def fault_report(*args) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(FAULT_REPORT), *map(str, args)], capture_output=True, text=True, timeout=60
+    )
+
+
+def test_the_fault_report_passes_when_every_population_kept_working(tmp_path):
+    run = fault_run(tmp_path)
+    r = fault_report(run, "--json", tmp_path / "r.json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "manager 42 on julia paused 60.0 s (a store manager" in r.stdout
+    assert "PASS" in r.stdout
+    got = json.loads((tmp_path / "r.json").read_text())
+    assert got["populations"]["p001"] == {
+        "node": "julia", "spans_per_s_before": 2.0, "spans_per_s_during": 2.0, "spans_per_s_after": 2.0,
+        "longest_gap_s": 0.5, "agents_ended_during": 60,
+    }
+    assert got["failed"] == 0 and got["passed"]
+
+
+@pytest.mark.parametrize(
+    "case, said",
+    [
+        (dict(gap_in="p001"), "p001       julia                 2.0     0.0     2.0"),
+        (dict(failed=3), "6 failed (a0-0, a0-1, a0-2, a1-0, a1-1, a1-2...)"),
+        (dict(ok=False), "FAIL: summary ok False"),
+    ],
+)
+def test_the_fault_report_fails_a_population_that_stood_still_or_a_failed_agent(tmp_path, case, said):
+    r = fault_report(fault_run(tmp_path, **case))
+    assert r.returncode == 1 and "FAIL" in r.stdout and said in r.stdout, r.stdout
+
+
+def test_the_fault_report_gives_a_baseline_window_of_a_run_without_a_fault(tmp_path):
+    run = fault_run(tmp_path, pause=False)
+    assert fault_report(run).returncode == 2
+    r = fault_report(run, "--at", "120+60")
+    assert r.returncode == 0 and "none - on - paused 60.0 s (no fault: the window 120+60 s)" in r.stdout, r.stdout
