@@ -1301,10 +1301,16 @@ def test_fault_sh_pauses_a_transport_agent_for_a_while_then_lets_it_go(tmp_path)
     me = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
     if subprocess.run(["pgrep", "-u", me, "-x", "dragon-tcp"], capture_output=True).returncode == 0:
         pytest.skip("a Dragon transport agent of this user runs here")
-    agent = tmp_path / "dragon-tcp"  # a process named as Dragon's transport agent is
-    shutil.copy(shutil.which("sleep"), agent)
-    proc = subprocess.Popen([str(agent), "60"])
+    # A process named as Dragon's transport agent is (its comm; PR_SET_NAME is 15). Not a copy of
+    # `sleep`: where `sleep` is a multi-call binary, a copy under another name is another command.
+    named = "import ctypes, time; ctypes.CDLL(None).prctl(15, b'dragon-tcp', 0, 0, 0)"
+    proc = subprocess.Popen([sys.executable, "-c", named + "; time.sleep(60)"])
+    comm = Path(f"/proc/{proc.pid}/comm")
+    deadline = time.time() + 10
+    while comm.read_text().strip() != "dragon-tcp" and time.time() < deadline:
+        time.sleep(0.05)
     try:
+        assert comm.read_text().strip() == "dragon-tcp" and proc.poll() is None
         (tmp_path / "timeline").write_text(f"dragon_start {time.time()}\n")
         host = socket.gethostname().split(".")[0]
         r = subprocess.run(
