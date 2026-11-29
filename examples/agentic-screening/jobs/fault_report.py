@@ -54,7 +54,14 @@ def window(run: Path, at: str) -> dict | None:
         a, f = (float(x) for x in at.split("+"))
     except (OSError, StopIteration, ValueError):
         return None
-    return {"node": "-", "pid": "-", "kind": "none", "what": f"no fault: the window {at} s", "start": start + a, "end": start + a + f}
+    return {
+        "node": "-",
+        "pid": "-",
+        "kind": "none",
+        "what": f"no fault: the window {at} s",
+        "start": start + a,
+        "end": start + a + f,
+    }
 
 
 def epoch(iso: str) -> float:
@@ -118,7 +125,9 @@ def report(run: Path, max_gap: float, at: str | None = None) -> tuple[dict, int]
             "longest_gap_s": round(longest_gap(st, lo, hi), 2),
             "agents_ended_during": sum(t0 <= (r.get("t_end") or 0) < t1 for r in mine),
         }
-    in_flight = [r for r in agents if (r.get("t_start") or 0) < t0 and (r.get("t_end") or 1e18) > t0]
+    in_flight = [
+        r for r in agents if (r.get("t_start") or 0) < t0 and (r.get("t_end") or 1e18) > t0
+    ]
     others = [r for r in agents if r not in in_flight and r.get("t_end")]
 
     def took(rs):
@@ -154,8 +163,12 @@ def show(r: dict) -> None:
         print(f"{r['run']}: {r['error']}")
         return
     p = r["pause"]
-    print(f"{r['run']}: {p['kind']} {p['pid']} on {p['node']} paused {p['seconds']} s ({p['what']})")
-    print(f"{'population':<11}{'node':<10}{'spans/s before':>15}{'during':>8}{'after':>8}{'longest gap s':>15}{'ended during':>14}")
+    print(
+        f"{r['run']}: {p['kind']} {p['pid']} on {p['node']} paused {p['seconds']} s ({p['what']})"
+    )
+    print(
+        f"{'population':<11}{'node':<10}{'spans/s before':>15}{'during':>8}{'after':>8}{'longest gap s':>15}{'ended during':>14}"
+    )
     for name, v in r["populations"].items():
         print(
             f"{name:<11}{v['node']:<10}{v['spans_per_s_before']:>15}{v['spans_per_s_during']:>8}"
@@ -167,13 +180,17 @@ def show(r: dict) -> None:
         + (f" ({', '.join(r['failed_first'])}...)" if r["failed"] else "")
     )
     verdict = "PASS" if r["passed"] else "FAIL"
-    print(f"{verdict}: summary ok {r['summary_ok']}, longest gap under {r['max_gap_s']} s in every population")
+    print(
+        f"{verdict}: summary ok {r['summary_ok']}, longest gap under {r['max_gap_s']} s in every population"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("run", type=Path)
-    ap.add_argument("--max-gap", type=float, default=10.0, help="seconds a population may stand still")
+    ap.add_argument(
+        "--max-gap", type=float, default=10.0, help="seconds a population may stand still"
+    )
     ap.add_argument("--at", help="AT+FOR: a window after Dragon's start, for a run without a fault")
     ap.add_argument("--json", type=Path, help="also write the report here")
     a = ap.parse_args(argv)

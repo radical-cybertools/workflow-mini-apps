@@ -1285,10 +1285,15 @@ FAULT_REPORT = JOBS / "fault_report.py"
 
 def test_a_fault_that_is_not_kind_at_for_is_logged_and_pauses_nothing(tmp_path):
     r = subprocess.run(
-        ["bash", str(FAULT), str(tmp_path), "manager@soon"], capture_output=True, text=True, timeout=30
+        ["bash", str(FAULT), str(tmp_path), "manager@soon"],
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     assert r.returncode == 2
-    assert "AUTONMI_FAULT=manager@soon: not KIND@AT+FOR[:NODE]" in (tmp_path / "fault.log").read_text()
+    assert (
+        "AUTONMI_FAULT=manager@soon: not KIND@AT+FOR[:NODE]" in (tmp_path / "fault.log").read_text()
+    )
 
 
 @pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="fault.sh reads /proc")
@@ -1304,7 +1309,9 @@ def test_fault_sh_pauses_a_transport_agent_for_a_while_then_lets_it_go(tmp_path)
         host = socket.gethostname().split(".")[0]
         r = subprocess.run(
             ["bash", str(FAULT), str(tmp_path), f"transport@0+2:{host}"],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
         assert r.returncode == 0, r.stdout + r.stderr
         log = tmp_path / "fault.log"
@@ -1324,19 +1331,19 @@ def test_fault_sh_pauses_a_transport_agent_for_a_while_then_lets_it_go(tmp_path)
         proc.wait()
 
 
-def fault_run(tmp_path, gap_in: str = "", ok: bool = True, failed: int = 0, pause: bool = True) -> Path:
+def fault_run(
+    tmp_path, gap_in: str = "", ok: bool = True, failed: int = 0, pause: bool = True
+) -> Path:
     """A run with a pause from t0 + 100 to t0 + 160, two populations starting a span every 0.5 s
     from t0 to t0 + 300, but none during the pause in ``gap_in``, and an agent row each second."""
     run = tmp_path / "run"
     t0 = 1_800_000_000.0
+    run.mkdir()
     if pause:
-        (run).mkdir()
         (run / "fault.log").write_text(
-            f"{t0 + 100} julia SIGSTOP 42 (manager) for 60 s: a store manager, the owner of /dev/shm/DDxD\n"
-            f"{t0 + 160} julia SIGCONT 42\n"
+            f"{t0 + 100} julia SIGSTOP 42 (manager) for 60 s: a store manager, the owner of "
+            f"/dev/shm/DDxD\n{t0 + 160} julia SIGCONT 42\n"
         )
-    else:
-        run.mkdir()
     (run / "timeline").write_text(f"dragon_start {t0 - 20}\n")
     (run / "summary.json").write_text(json.dumps({"ok": ok}))
     (run / "app").mkdir()
@@ -1349,20 +1356,37 @@ def fault_run(tmp_path, gap_in: str = "", ok: bool = True, failed: int = 0, paus
             if name == gap_in and t0 + 100 <= t < t0 + 160:
                 continue
             iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + f".{int(t % 1 * 1e6):06d}Z"
-            lines.append(json.dumps({"start_time": iso, "resource": {"attributes": {"service.instance.id": f"{node}/{p}"}}}))
+            lines.append(
+                json.dumps(
+                    {
+                        "start_time": iso,
+                        "resource": {"attributes": {"service.instance.id": f"{node}/{p}"}},
+                    }
+                )
+            )
         (run / "otel" / name / "spans.jsonl").write_text("\n".join(lines) + "\n")
         rows = [
-            {"agent_id": f"a{p}-{i}", "population": p, "t_start": t0 + i, "t_end": t0 + i + 10,
-             "status": "failed" if i < failed else "done"}
+            {
+                "agent_id": f"a{p}-{i}",
+                "population": p,
+                "t_start": t0 + i,
+                "t_end": t0 + i + 10,
+                "status": "failed" if i < failed else "done",
+            }
             for i in range(300)
         ]
-        (run / "app" / f"agents-{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        (run / "app" / f"agents-{name}.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in rows)
+        )
     return run
 
 
 def fault_report(*args) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(FAULT_REPORT), *map(str, args)], capture_output=True, text=True, timeout=60
+        [sys.executable, str(FAULT_REPORT), *map(str, args)],
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
 
 
@@ -1374,8 +1398,12 @@ def test_the_fault_report_passes_when_every_population_kept_working(tmp_path):
     assert "PASS" in r.stdout
     got = json.loads((tmp_path / "r.json").read_text())
     assert got["populations"]["p001"] == {
-        "node": "julia", "spans_per_s_before": 2.0, "spans_per_s_during": 2.0, "spans_per_s_after": 2.0,
-        "longest_gap_s": 0.5, "agents_ended_during": 60,
+        "node": "julia",
+        "spans_per_s_before": 2.0,
+        "spans_per_s_during": 2.0,
+        "spans_per_s_after": 2.0,
+        "longest_gap_s": 0.5,
+        "agents_ended_during": 60,
     }
     assert got["failed"] == 0 and got["passed"]
 
@@ -1388,7 +1416,9 @@ def test_the_fault_report_passes_when_every_population_kept_working(tmp_path):
         (dict(ok=False), "FAIL: summary ok False"),
     ],
 )
-def test_the_fault_report_fails_a_population_that_stood_still_or_a_failed_agent(tmp_path, case, said):
+def test_the_fault_report_fails_a_population_that_stood_still_or_a_failed_agent(
+    tmp_path, case, said
+):
     r = fault_report(fault_run(tmp_path, **case))
     assert r.returncode == 1 and "FAIL" in r.stdout and said in r.stdout, r.stdout
 
@@ -1397,4 +1427,7 @@ def test_the_fault_report_gives_a_baseline_window_of_a_run_without_a_fault(tmp_p
     run = fault_run(tmp_path, pause=False)
     assert fault_report(run).returncode == 2
     r = fault_report(run, "--at", "120+60")
-    assert r.returncode == 0 and "none - on - paused 60.0 s (no fault: the window 120+60 s)" in r.stdout, r.stdout
+    assert (
+        r.returncode == 0
+        and "none - on - paused 60.0 s (no fault: the window 120+60 s)" in r.stdout
+    ), r.stdout
