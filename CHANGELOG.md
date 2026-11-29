@@ -55,9 +55,6 @@
   (`jobs/fault.sh`); `jobs/fault_report.py` says whether every population kept starting spans and
   every agent verified. The screening tools await their calls to the store, off the event loop (the
   store's own async calls when it has them): a call that waits holds its agent, not the population.
-  A simulation's worker waits at most 2 s for its result's put, with such a store: a put that waits
-  longer goes on on the worker's own thread, and the agent's `analyze` waits for the result instead,
-  so a slow manager does not hold the population's workers.
 
 ### Fixed
 

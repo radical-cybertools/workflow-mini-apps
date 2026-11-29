@@ -50,7 +50,6 @@ from .tools import Budget, SimulateArgs
 from .verify import overruns, read_reports, verify
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
-PENDING_WAIT_S = 600.0  # how long analyze waits for a result still going in (sim.put_result)
 
 
 class LookupArgs(BaseModel):
@@ -86,7 +85,6 @@ class Record:
         default_factory=dict
     )  # simulate call id -> the budget its gain counts
     sim_budgets: dict = field(default_factory=dict)  # result key -> the same, for its analysis
-    pending: set = field(default_factory=set)  # result keys still going in when simulate returned
     thinking_tokens: int = 0
     think_calls: list = field(default_factory=list)  # each decision call with a budget, in order
     nudges: int = 0  # times told to report after ending without a report
@@ -171,19 +169,6 @@ class Screening:
             call = partial(getattr(pop.store, name), *args)
             return await asyncio.get_running_loop().run_in_executor(store_threads, call)
 
-        async def result(rec: Record, key: str):
-            """The result tensor under `key`. A result still going in when its simulation returned
-            (a put that waited for a slow manager) is waited for, until `PENDING_WAIT_S`."""
-            start, pause = time.monotonic(), 0.25
-            while True:
-                try:
-                    return await stored("get_tensor", key)
-                except KeyError:
-                    if key not in rec.pending or time.monotonic() - start + pause > PENDING_WAIT_S:
-                        raise
-                await asyncio.sleep(pause)
-                pause = min(2 * pause, 5.0)
-
         def prepare(agent_id: str, call_id: str, args: dict) -> dict:
             rec = records[agent_id]
             rec.asked += 1
@@ -224,8 +209,6 @@ class Screening:
                 rec.sims.append((r.info.kwargs["temperature"], r.info.kwargs["doping"], v["key"]))
                 rec.sim_seconds.append([round(v["seconds"], 4), round(v["seconds_taken"], 4)])
                 rec.kernel_calls += v.get("kernel_calls", 0)
-                if v.get("pending"):
-                    rec.pending.add(v["key"])
 
         async def analyze(result_key: str) -> str:
             """Analyze a simulation's result: its score, whether it has converged, and the next conditions to try."""
@@ -237,7 +220,7 @@ class Screening:
                     raise KeyError(
                         f"{result_key} is not a result_key that simulate returned for {cid}"
                     )
-                tensor = await result(rec, result_key)
+                tensor = await stored("get_tensor", result_key)
             except KeyError as exc:
                 if result_key in written:
                     rec.store_misses += 1
