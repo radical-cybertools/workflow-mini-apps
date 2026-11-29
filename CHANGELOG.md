@@ -55,6 +55,10 @@
   (`jobs/fault.sh`); `jobs/fault_report.py` says whether every population kept starting spans and
   every agent verified. The screening tools await their calls to the store, off the event loop (the
   store's own async calls when it has them): a call that waits holds its agent, not the population.
+  A simulation's worker waits at most 1 s for its result's put, made on a thread of its own: a put
+  that waits longer ends there, and the result carries the tensor, which `analyze` takes instead of
+  reading the store (the agent's row counts them, `handed`). A slow manager no longer holds the
+  workers.
 
 ### Fixed
 

@@ -847,3 +847,28 @@ def test_a_miscopied_result_key_costs_one_model_call_and_the_check_counts_it(
     detail = checks["model_calls_as_scripted"].detail
     assert detail["wrong_key_calls"] == 3 and detail["nudges"] == 0
     assert detail["model_calls"] == detail["scripted"]
+
+
+@needs_framework
+def test_a_worker_hands_over_a_result_whose_put_waits(monkeypatch):
+    """A simulation's put that waits, as for a store manager on a slow node, does not hold its
+    worker: after a while the worker goes on, and the result carries the tensor itself."""
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+    from flowgentic.store import MemoryStore
+    from screening.sim import put_result
+
+    release = threading.Event()
+
+    class Slow(MemoryStore):
+        def put_tensor(self, key, array):
+            if key == "slow":
+                release.wait(10)
+            super().put_tensor(key, array)
+
+    store = Slow()
+    assert put_result(store, "quick", [1.0], wait_s=1)
+    assert not put_result(store, "slow", [2.0], wait_s=0.1)  # still going in, on its thread
+    assert not store.contains("slow")
+    release.set()
+    assert put_result(store, "after", [3.0], wait_s=5)  # behind it, on the same thread
+    assert list(store.get_tensor("slow")) == [2.0] and store.contains("after")
