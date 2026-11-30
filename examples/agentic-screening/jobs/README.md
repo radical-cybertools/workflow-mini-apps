@@ -28,9 +28,9 @@ Without it, vLLM servers on a GPU node answer. Start small: `1k stub`, `10k stub
 | `100k` | 100,000 | 10 | 20 × 44 | 2 | 320 | 4 | 60 min | 856,700 | 2:00 / 2:28 / 18:31 |
 | `300k` | 300,000 | 30 | 60 × 44 | 8 | 960 | 8 | 60 min | 2,570,100 | 2:00 / 2:51 / 14:54 |
 
-- **The rungs are the AUTONMI demo's,** which ran them all. The mini-app has run `1k` and `10k`.
-  **`100k` and `300k` are untested estimates** for the mini-app: its wind-down and its start-up on
-  10 or 30 nodes have never been measured there. `100k` puts 50,000 agents on each of its 2 servers.
+- **The rungs are the AUTONMI demo's,** which ran them all. The mini-app has run `1k` and `10k`,
+  and `100k` on 10 nodes of a private cluster. **`300k` is an untested estimate** for the mini-app:
+  its wind-down and its start-up on 30 nodes have never been measured there. `100k` puts 50,000 agents on each of its 2 servers.
   A population of more than 5,000 agents gets a warning and nothing more.
 - **The table is for CPU nodes of 96 CPUs.** Each node has 2 populations of up to 5,000 agents, and
   each population 44 simulation workers of one CPU: 88 workers, and 8 CPUs for the rest. Each node

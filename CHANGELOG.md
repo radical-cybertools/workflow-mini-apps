@@ -57,8 +57,8 @@
   and cover the wait for the model servers, the start-up and the wind-down. The campaign starts only
   once the model job's servers answer, and the report fails a run of another size than the rung's.
   Submitting is safe to interrupt, and cancelling lets a Dragon job clean its nodes. The mini-app has
-  run 1,000 and 10,000 agents; 100,000 and 300,000 are untested estimates. Its tests need no Slurm
-  and no GPU.
+  run 1,000 and 10,000 agents, and 100,000 on 10 nodes of a private cluster; 300,000 is an untested
+  estimate. Its tests need no Slurm and no GPU.
 - **The model job on AMD GPUs:** where no variable names the job's GPUs and the node has no
   `nvidia-smi`, `jobs/model.sh` lists the node's GPUs with `amd-smi` and writes `gpu.csv` in
   `nvidia-smi`'s columns. Before, it took one GPU, so a rung of two GPUs on an AMD node stopped.
