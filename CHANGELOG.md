@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.3.0 (2026-11-28)
+## 0.3.0 (2026-11-30)
 
 ### Dependencies
 
@@ -59,9 +59,16 @@
   Submitting is safe to interrupt, and cancelling lets a Dragon job clean its nodes. The mini-app has
   run 1,000 and 10,000 agents; 100,000 and 300,000 are untested estimates. Its tests need no Slurm
   and no GPU.
+- **The model job on AMD GPUs:** where no variable names the job's GPUs and the node has no
+  `nvidia-smi`, `jobs/model.sh` lists the node's GPUs with `amd-smi` and writes `gpu.csv` in
+  `nvidia-smi`'s columns. Before, it took one GPU, so a rung of two GPUs on an AMD node stopped.
+  `jobs/README.md` says how to run the model job on AMD GPUs.
 
 ### Fixed
 
+- **agentic-screening's `model_calls_as_scripted` check** counts the call an agent makes again
+  after naming a result key that `simulate` did not return, once per reply. It failed on
+  real-model runs whose agents all verified (by 1 to 7 calls in 10,000-agent runs with Qwen3-8B).
 - **motif_2, motif_3, motif_4 and motif_6** now run from a fresh directory and on
   parallel backends. Each script creates its input file `./data_0.h5` before the first
   task; every task reads it and writes its own file, named after the task (e.g.
