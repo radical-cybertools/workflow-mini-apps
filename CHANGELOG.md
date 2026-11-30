@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.3.0 (2026-11-30)
+
+### Dependencies
+
+- **The `workflow` and `dragon` extras install released AsyncFlow and RHAPSODY**:
+  `radical.asyncflow>=0.8,<0.9` and `rhapsody-py>=0.7,<0.9`, instead of commits.
+- **Each release carries a wheel and an sdist** (`.github/workflows/release.yml`), so
+  wfMiniAPI installs from the release's URL.
+
 ### Runs of many engines and components
 
 - **A run's composition is declared on its `MiniApp`** (`app.composition`, a
@@ -48,11 +57,18 @@
   and cover the wait for the model servers, the start-up and the wind-down. The campaign starts only
   once the model job's servers answer, and the report fails a run of another size than the rung's.
   Submitting is safe to interrupt, and cancelling lets a Dragon job clean its nodes. The mini-app has
-  run 1,000 and 10,000 agents; 100,000 and 300,000 are untested estimates. Its tests need no Slurm
-  and no GPU.
+  run 1,000 and 10,000 agents, and 100,000 on 10 nodes of a private cluster; 300,000 is an untested
+  estimate. Its tests need no Slurm and no GPU.
+- **The model job on AMD GPUs:** where no variable names the job's GPUs and the node has no
+  `nvidia-smi`, `jobs/model.sh` lists the node's GPUs with `amd-smi` and writes `gpu.csv` in
+  `nvidia-smi`'s columns. Before, it took one GPU, so a rung of two GPUs on an AMD node stopped.
+  `jobs/README.md` says how to run the model job on AMD GPUs.
 
 ### Fixed
 
+- **agentic-screening's `model_calls_as_scripted` check** counts the call an agent makes again
+  after naming a result key that `simulate` did not return, once per reply. It failed on
+  real-model runs whose agents all verified (by 1 to 7 calls in 10,000-agent runs with Qwen3-8B).
 - **motif_2, motif_3, motif_4 and motif_6** now run from a fresh directory and on
   parallel backends. Each script creates its input file `./data_0.h5` before the first
   task; every task reads it and writes its own file, named after the task (e.g.
@@ -60,6 +76,7 @@
 - **Equivalence harness:** the baseline carries the same change
   (`tests/equivalence/baseline/examples.patch`, applied to a copy of the export), and the
   five workflows' goldens are re-captured.
+
 ### Changed
 
 - **The motif examples delete their `.h5` files at the end of the run**, also when it
