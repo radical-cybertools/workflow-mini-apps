@@ -1,9 +1,10 @@
-"""The AUTONMI commit this example is tested on, and the check of the commit a run imports.
+"""The AUTONMI release this example is tested on, and the check of the AUTONMI a run imports.
 
 The framework is installed separately (the README's recipe), so nothing else ties the example to
-the API it was written for. `AUTONMI_COMMIT` is that commit; the README names the same one, and a
-test keeps the two equal. A run warns on stderr when the framework it imports is at another
-commit, at an unknown one, or has changed files, and records both commits in
+the API it was written for. `AUTONMI_VERSION` is that release, as `autonmi-py` on PyPI, and
+`AUTONMI_COMMIT` its commit, for a clone; the README names both, and a test keeps them equal. A
+run warns on stderr when the framework it imports is another release, at another commit, at an
+unknown one, or has changed files, and records what it found and the pin in
 `<run-dir>/autonmi.json`. The check is advisory: it never stops a run.
 
 Nothing here imports the framework, so its tests run without it.
@@ -18,8 +19,9 @@ import sys
 from importlib import metadata
 from pathlib import Path
 
-# AUTONMI's main with its public API (`autonmi.mcp`, `ModelSettings`), 26 Nov 2026
-AUTONMI_COMMIT = "cdda559fcd78dbf42671305c3fdb0b6fa97d451b"
+# AUTONMI 0.1.1, on PyPI as autonmi-py; its tag v0.1.1 is this commit
+AUTONMI_VERSION = "0.1.1"
+AUTONMI_COMMIT = "56da705c31ab38d401168cd0a7a898ae077f6254"
 
 _HEX = re.compile(r"[0-9a-f]{7,40}")
 
@@ -69,22 +71,67 @@ def commit_of(package: Path, name: str | None = None) -> dict:
     return {"commit": None, "dirty": None, "from": None}
 
 
-def check(got: dict, where: Path | str | None = None, pin: str = AUTONMI_COMMIT) -> dict:
-    """`got` (from `commit_of`) against the pin, for the run's record: `pin`, and `matches_pin`,
-    true when the commit is the pinned one (a short commit matches its full one) and its files are
-    not known to differ. One warning on stderr when it does not match; `where`, the package's
-    directory, is named in the warning only, as run records name no local path."""
+def release_of(package: Path, name: str | None = None) -> dict:
+    """The version of the distribution whose files are the package in directory `package`
+    (`name`'s), and whether it came from a package index such as PyPI (`index`): its files are
+    then the release's, though no record names their commit. An install from a URL, a directory
+    or a clone leaves the installer's `direct_url.json` (PEP 610), so it is not a release from an
+    index. `version` is None when no installed distribution holds these files."""
+    name = name or package.name
+    try:
+        for dist_name in metadata.packages_distributions().get(name, []):
+            dist = metadata.distribution(dist_name)
+            if Path(dist.locate_file(name)).resolve() != package.resolve():
+                continue  # another copy of the package, not the one in `package`
+            return {"version": dist.version, "index": dist.read_text("direct_url.json") is None}
+    except (OSError, ValueError, AttributeError, ImportError):  # a malformed or missing record
+        pass
+    return {"version": None, "index": False}
+
+
+def installed(package: Path, name: str | None = None) -> dict:
+    """What is known of the package in directory `package`: its commit (`commit_of`) and its
+    distribution's `version`. When no record gives the commit but the package is a release from
+    a package index, `from` is `index`: the version names its files."""
+    got = commit_of(package, name)
+    release = release_of(package, name)
+    got["version"] = release["version"]
+    if got["commit"] is None and release["index"]:
+        got["from"] = "index"
+    return got
+
+
+def check(
+    got: dict,
+    where: Path | str | None = None,
+    pin: str = AUTONMI_COMMIT,
+    version: str = AUTONMI_VERSION,
+) -> dict:
+    """`got` (from `installed`) against the pin, for the run's record: `pin` (the commit),
+    `pin_version` (the release), and `matches_pin`. A package whose commit is known matches when
+    it is the pinned commit (a short commit matches its full one) and its files are not known to
+    differ; a release from a package index matches when it is the pinned release. One warning on
+    stderr when it does not match; `where`, the package's directory, is named in the warning only,
+    as run records name no local path."""
     commit = got.get("commit") or ""
-    same = len(commit) >= 7 and pin.startswith(commit)
-    out = {**got, "pin": pin, "matches_pin": same and got.get("dirty") is not True}
-    if not out["matches_pin"]:
-        if same:
+    if commit:
+        same = len(commit) >= 7 and pin.startswith(commit)
+        matches = same and got.get("dirty") is not True
+    else:
+        same = matches = got.get("from") == "index" and got.get("version") == version
+    out = {**got, "pin": pin, "pin_version": version, "matches_pin": matches}
+    if not matches:
+        if commit and same:
             what = f"at the pinned {pin[:12]}, but with changed files"
+        elif commit:
+            what = f"at {commit[:12]}, not at the pinned {pin[:12]}"
+        elif got.get("from") == "index":
+            what = f"release {got.get('version')}, not the pinned {version}"
         else:
-            what = f"at {commit[:12] or 'an unknown commit'}, not at the pinned {pin[:12]}"
+            what = f"at an unknown commit, not the pinned release {version} ({pin[:12]})"
         print(
             f"[screening] warning: the autonmi package imported{f' ({where})' if where else ''} is "
-            f"{what} (AUTONMI_COMMIT in screening/pin.py)",
+            f"{what} (AUTONMI {version}, commit {pin[:12]}: the pin in screening/pin.py)",
             file=sys.stderr,
             flush=True,
         )
@@ -96,4 +143,4 @@ def autonmi_pin() -> dict:
     import autonmi
 
     package = Path(autonmi.__file__).resolve().parent
-    return check(commit_of(package, "autonmi"), where=package)
+    return check(installed(package, "autonmi"), where=package)

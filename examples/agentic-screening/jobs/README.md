@@ -68,7 +68,7 @@ Without it, vLLM servers on a GPU node answer. Start small: `1k stub`, `10k stub
 
 ## Set up once
 
-1. **The environment.** A Python 3.12 environment with the AUTONMI framework at the commit the example
+1. **The environment.** A Python 3.12 environment with the AUTONMI framework at the release the example
    pins, installed as the example's README says, with Dragon and RaDEX. The jobs start Dragon as
    `python -m dragon` with its python, and put this tree's `src` first on `PYTHONPATH`, so the run
    uses this tree's wfMiniAPI. Several nodes need RHAPSODY's native backend with `hosts=`, which keeps
@@ -182,7 +182,7 @@ Everything is under `AUTONMI_RUNS`:
 |---|---|
 | `scale-10k/scale-report.json` | the report: every agent verified, and where the time went |
 | `scale-10k/summary.json` | the mini-app's results and checks; `ok` is true when every check passes |
-| `scale-10k/autonmi.json` | the AUTONMI commit the run imported, against the example's pin |
+| `scale-10k/autonmi.json` | the AUTONMI release or commit the run imported, against the example's pin |
 | `scale-10k/app/` | the agents' rows, the checks and the ranking |
 | `scale-10k/campaign-*.out`, `report-*.out`, and Dragon's logs | the jobs' output |
 | `scale-10k/timeline`, `jobs.txt` | when the campaign job's phases began, and the chain's accounting |
@@ -208,7 +208,7 @@ To run a rung again, move `scale-10k*` away first.
   simulations' bound; and the agents' own time, in simulations, in model calls, and waiting for a
   worker;
 - the nodes, with their populations and agents;
-- the AUTONMI commit the run imported, and whether it is the one the example pins.
+- the AUTONMI release or commit the run imported, and whether it is the one the example pins.
 
 **Comparing two runs.** With the same seed, agent *i* is the same candidate at every size. With the
 stub model, its simulations, model calls and report are the same on one node as on several:

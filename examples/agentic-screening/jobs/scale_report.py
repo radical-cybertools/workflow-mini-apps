@@ -583,8 +583,17 @@ def describe(out: dict) -> list[str]:
         each = [f"{n} {p} populations ({a:,} agents)" for n, (p, a) in sorted(nodes.items())]
         lines.append(f"nodes: {len(nodes)}: " + ", ".join(each))
     pin = out.get("autonmi")
-    if pin:  # the AUTONMI commit the run imported, against the mini-app's AUTONMI_COMMIT
-        text = f"autonmi: {(pin.get('commit') or 'an unknown commit')[:12]}"
+    if pin and not pin.get("commit") and pin.get("from") == "index":
+        # a release from a package index, against the mini-app's AUTONMI_VERSION
+        text = f"autonmi: release {pin.get('version')} from a package index"
+        text += (
+            ", the pinned release"
+            if pin.get("matches_pin")
+            else f", NOT the pinned {pin.get('pin_version')}"
+        )
+        lines.append(text)
+    elif pin:  # the AUTONMI commit the run imported, against the mini-app's AUTONMI_COMMIT
+        text = f"autonmi: {(pin.get('commit') or '')[:12] or 'an unknown commit'}"
         if pin.get("matches_pin"):
             text += ", the pinned commit"
         else:

@@ -235,16 +235,18 @@ def test_the_example_verifies_and_verifies_again_offline(tmp_path):
     report = json.loads(report.read_text())
     assert sorted(report["parts"]) == ["p000", "p001"]
     assert set(report["components"]) == {"flowgentic", "application"}
-    again = subprocess.run(
-        [sys.executable, "-m", "wfMiniAPI.verify", str(tmp_path / "run" / "launcher")],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    assert again.returncode == 0, again.stdout[-2000:] + again.stderr[-2000:]
+    for where in (tmp_path / "run", tmp_path / "run" / "launcher"):  # what the run prints, or its
+        again = subprocess.run(  # engine's checkpoint directory
+            [sys.executable, "-m", "wfMiniAPI.verify", str(where)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert again.returncode == 0, again.stdout[-2000:] + again.stderr[-2000:]
     pin = json.loads((tmp_path / "run" / "autonmi.json").read_text())
-    assert set(pin) == {"commit", "dirty", "from", "pin", "matches_pin"}
+    assert set(pin) == {"commit", "dirty", "from", "version", "pin", "pin_version", "matches_pin"}
     assert pin["pin"] == pinned_module().AUTONMI_COMMIT
+    assert pin["pin_version"] == pinned_module().AUTONMI_VERSION
 
 
 # --- a model behind OpenAI's API, as a model job serves it ------------------------------------
@@ -395,14 +397,19 @@ def pinned_module():
     return module
 
 
-def test_the_readme_installs_the_commit_the_example_pins():
-    pinned = pinned_module().AUTONMI_COMMIT
-    assert re.fullmatch(r"[0-9a-f]{40}", pinned)
+def test_the_readme_installs_the_release_and_the_commit_the_example_pins():
+    pin = pinned_module()
+    pinned, version = pin.AUTONMI_COMMIT, pin.AUTONMI_VERSION
+    assert re.fullmatch(r"[0-9a-f]{40}", pinned) and re.fullmatch(r"\d+\.\d+\.\d+", version)
     readme = (EXAMPLE / "README.md").read_text()
+    assert f"autonmi-py=={version}" in readme  # from PyPI
     assert set(re.findall(r"\b[0-9a-f]{40}\b", readme)) == {pinned}
-    assert f"git -C autonmi checkout {pinned}" in readme
-    docs = (REPO / "docs" / "examples.md").read_text()
-    assert not re.findall(r"\b[0-9a-f]{40}\b", docs)  # one place to change it, besides the README
+    assert f"git -C autonmi checkout {pinned}" in readme  # a clone, at the release's commit
+    assert set(re.findall(r"autonmi-py==([\w.]+)", readme)) == {version}
+    for other in (REPO / "docs" / "examples.md", EXAMPLE / "jobs" / "README.md"):
+        text = other.read_text()  # one place to change them, besides the README
+        assert not re.findall(r"\b[0-9a-f]{40}\b", text), other
+        assert not re.findall(r"autonmi-py==", text), other
 
 
 def git(cwd, *args: str) -> str:
@@ -480,6 +487,60 @@ def test_a_run_warns_when_autonmi_is_not_at_the_pinned_commit(capsys):
         assert not got["matches_pin"]
         err = capsys.readouterr().err
         assert said in err and "(/x/autonmi)" in err and "screening/pin.py" in err
+
+
+def a_wheel(site: Path, name: str, version: str, direct_url: dict | None = None) -> Path:
+    """`name`'s package, as an installer leaves it in `site`: from a package index, or, with
+    `direct_url`, from a URL, a directory or a clone."""
+    (site / name).mkdir(parents=True)
+    (site / name / "__init__.py").write_text("")
+    info = site / f"{name}-{version}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+    (info / "top_level.txt").write_text(f"{name}\n")
+    if direct_url is not None:
+        (info / "direct_url.json").write_text(json.dumps(direct_url))
+    return site / name
+
+
+def test_a_release_from_a_package_index_is_known_by_its_version(tmp_path, monkeypatch):
+    pin = pinned_module()
+    monkeypatch.syspath_prepend(str(tmp_path / "site"))
+    package = a_wheel(tmp_path / "site", "pkgy", "0.1.1")
+    got = pin.installed(package, "pkgy")
+    assert got == {"commit": None, "dirty": None, "from": "index", "version": "0.1.1"}
+    copy = tmp_path / "elsewhere" / "pkgy"  # another copy of it, not the installed files
+    copy.mkdir(parents=True)
+    assert pin.installed(copy, "pkgy") == {
+        "commit": None, "dirty": None, "from": None, "version": None,
+    }  # fmt: skip
+
+
+def test_a_package_installed_from_a_directory_is_not_a_release(tmp_path, monkeypatch):
+    pin = pinned_module()
+    monkeypatch.syspath_prepend(str(tmp_path / "site"))
+    package = a_wheel(tmp_path / "site", "pkgz", "0.1.1", {"url": "file:///x", "dir_info": {}})
+    assert pin.installed(package, "pkgz") == {
+        "commit": None, "dirty": None, "from": None, "version": "0.1.1",
+    }  # fmt: skip
+    got = pin.check(pin.installed(package, "pkgz"), pin="1" * 40, version="0.1.1")
+    assert not got["matches_pin"]  # its files could be any commit's
+
+
+def test_the_pinned_release_from_a_package_index_matches_without_a_warning(capsys):
+    pin = pinned_module()
+    version = pin.AUTONMI_VERSION
+    release = {"commit": None, "dirty": None, "from": "index", "version": version}
+    got = pin.check(release)
+    assert got["matches_pin"] and capsys.readouterr().err == ""
+    assert got["pin"] == pin.AUTONMI_COMMIT and got["pin_version"] == version
+    got = pin.check({**release, "version": "0.0.9"}, where="/x/autonmi")
+    assert not got["matches_pin"]
+    err = capsys.readouterr().err
+    assert f"release 0.0.9, not the pinned {version}" in err and "(/x/autonmi)" in err
+    # a clone says its version too, but only its commit can match
+    got = pin.check({"commit": "0" * 40, "dirty": False, "from": "git", "version": version})
+    assert not got["matches_pin"] and "at 000000000000" in capsys.readouterr().err
 
 
 @needs_framework

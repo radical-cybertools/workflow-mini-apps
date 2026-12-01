@@ -32,24 +32,40 @@ The physics, the prompts, the benchmark and the verification need nothing outsid
 
 ## What it needs
 
-- **The AUTONMI framework.** It runs populations of agents as nodes of an AsyncFlow graph, on Flowgentic's agent loop. It is installed separately: the RADICAL team gives access to it. It brings Flowgentic, AsyncFlow, RHAPSODY and the OpenTelemetry SDK.
+- **The AUTONMI framework.** It runs populations of agents as nodes of an AsyncFlow graph, on Flowgentic's agent loop. It is open source ([radical-collaboration/autonmi](https://github.com/radical-collaboration/autonmi)) and on PyPI as `autonmi-py`. It brings Flowgentic, AsyncFlow, RHAPSODY, wfMiniAPI and the OpenTelemetry SDK.
 - **This repository's `wfMiniAPI`,** with `MiniApp` for runs of many engines and components.
 - **Under Dragon:** Dragon and RaDEX, as RHAPSODY's native backend uses them.
 
-Without the framework, this repository's tests skip this example, apart from the benchmark's own test, the check of the pinned commit, and the contract check, which reads its source.
+Without the framework, this repository's tests skip this example, apart from the benchmark's own test, the check of the pinned release, and the contract check, which reads its source.
 
-**The framework's commit.** This example is tested on AUTONMI commit `cdda559fcd78dbf42671305c3fdb0b6fa97d451b` (`main` of 26 Nov 2026, with its public API). That is `AUTONMI_COMMIT` in `screening/pin.py`, and a test keeps this line and the constant equal. Install it with the versions AUTONMI's own `requirements.txt` pins, then this repository without its dependencies, so that AUTONMI's pins hold. From a clone of each, side by side, with Python 3.12 and [uv](https://docs.astral.sh/uv/):
+**Install.** This example is tested on AUTONMI 0.1.1. Install it from PyPI, with Python 3.12, in a clone of this repository, which holds the example. With [uv](https://docs.astral.sh/uv/):
 
 ```shell
-git -C autonmi checkout cdda559fcd78dbf42671305c3fdb0b6fa97d451b
+git clone https://github.com/radical-cybertools/workflow-mini-apps
+cd workflow-mini-apps
 uv venv --python 3.12 && source .venv/bin/activate
-uv pip install -r autonmi/requirements.txt pyyaml pytest
-uv pip install --no-deps -e autonmi -e workflow-mini-apps
+uv pip install autonmi-py==0.1.1 -e '.[workflow]'
 ```
 
-AUTONMI's `requirements.txt` pins RHAPSODY at `eac7ceb`, while this repository's `workflow` extra pins `142f396`. The example is tested with AUTONMI's RHAPSODY, which is why the last line skips the extras. Across nodes under Dragon, the populations also need RHAPSODY's native backend with `hosts=` (radical-cybertools/rhapsody#169).
+`autonmi-py` would bring wfMiniAPI from PyPI; `-e .` installs this clone's instead, so that the example and the library come from the same commit. AUTONMI 0.1.1 needs RHAPSODY 0.8, AsyncFlow 0.8, Flowgentic 0.7 and wfMiniAPI 0.3, and this repository's `workflow` extra accepts them all. Across nodes under Dragon, the populations also need RHAPSODY's native backend with `hosts=`, which RHAPSODY 0.8 has.
 
-A run checks the commit it imports and records it in `<run-dir>/autonmi.json`. The commit comes from git for an editable clone, from a `.git-commit` file at the root of a copy made without git (`git archive <commit> | tar -x -C DIR; echo <commit> > DIR/.git-commit`), or from the installer's record for a package installed from git. A run at another commit, at an unknown one, or with changed files under the package prints a warning on stderr and goes on.
+**From a clone of AUTONMI,** to work on the framework: release 0.1.1 is commit `56da705c31ab38d401168cd0a7a898ae077f6254`, its tag `v0.1.1`. Its `requirements.txt` pins the versions AUTONMI is tested with, all from PyPI. From the directory that holds both clones:
+
+```shell
+git clone https://github.com/radical-collaboration/autonmi
+git -C autonmi checkout 56da705c31ab38d401168cd0a7a898ae077f6254
+uv venv --python 3.12 && source .venv/bin/activate
+uv pip install -r autonmi/requirements.txt pytest
+uv pip install -e autonmi -e 'workflow-mini-apps[workflow]'
+```
+
+The first install takes AUTONMI's pins (RHAPSODY 0.8.0, AsyncFlow 0.8.0, Flowgentic 0.7.1, wfMiniAPI 0.3.0); the second installs both clones over them and keeps the rest. These pins satisfy this repository's `workflow` extra, so neither install needs `--no-deps`.
+
+**The pin.** `AUTONMI_VERSION` and `AUTONMI_COMMIT` in `screening/pin.py` are the release and its commit, and a test keeps them and this section equal. A run checks the AUTONMI it imports and records it in `<run-dir>/autonmi.json`:
+- a release installed from PyPI is known by its version, and matches when it is 0.1.1;
+- a clone is known by its commit: from git for an editable clone, from a `.git-commit` file at the root of a copy made without git (`git archive <commit> | tar -x -C DIR; echo <commit> > DIR/.git-commit`), or from the installer's record for a package installed from git.
+
+Another release, another commit, an unknown commit (an install from a directory) or changed files under the package print a warning on stderr, and the run goes on.
 
 ## Running it
 
@@ -190,7 +206,7 @@ The run directory holds:
 | `services/` | The MCP servers' and tool services' records |
 | `vllm/` | With `--model openai`: the servers' counters over the run |
 | `summary.json` | The run's figures |
-| `autonmi.json` | The AUTONMI commit the run imported, where it was read, and whether it is the pinned one |
+| `autonmi.json` | The AUTONMI release or commit the run imported, where it was read, and whether it is the pinned one |
 
 The run's checks:
 - every agent verifies;
@@ -201,6 +217,6 @@ The run's checks:
 - the fleet's calls equal the rows';
 - with `--model openai`, the tokens equal the servers' own counters.
 
-The script exits 0 when every check passes and the telemetry is complete. `python -m wfMiniAPI.verify RUN/launcher` verifies the run again from its files.
+The script exits 0 when every check passes and the telemetry is complete. Its last line is the command that verifies the run again from its files: `python -m wfMiniAPI.verify RUN`, where `RUN` is the run directory. It exits 0, 3 (incomplete telemetry) or 4 (a check failed) as the run did, and 5 when it finds no run there.
 
 With the stub model, its per-agent results are identical to those of the benchmark's original LangGraph agents, agent for agent.

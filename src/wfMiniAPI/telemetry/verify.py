@@ -100,6 +100,11 @@ def verify_checkpoint(
     """
     reasons = list(reasons)
     path, problem = find_checkpoint(directory, session_id)
+    if path is not None:
+        try:  # a checkpoint we cannot read is telemetry we cannot check, not a crash
+            open(path, "rb").close()
+        except OSError as exc:
+            path, problem = None, f"cannot read the checkpoint {path}: {exc.strerror or exc}"
     if path is None:
         reasons.append(problem)
         return MiniAppReport(

@@ -27,9 +27,10 @@ it too.
 Writes `<run-dir>/`: `launcher/` (the mini-app's checkpoint and MiniApp's report), `populations/`
 (each population's checkpoint and stats), `app/` (per-agent rows, checks, ranking), `otel/`
 (Flowgentic's export, one directory per population process under Dragon; a tenth of the agents'
-spans unless `--span-ratio 1`), `services/`, `vllm/`, and `autonmi.json` (the AUTONMI commit the
-run imported, against the one the example pins: `screening/pin.py`).
-Exit status 0 when every check passes and the telemetry is complete.
+spans unless `--span-ratio 1`), `services/`, `vllm/`, and `autonmi.json` (the AUTONMI release or
+commit the run imported, against the one the example pins: `screening/pin.py`).
+Exit status 0 when every check passes and the telemetry is complete. Its last line is the command
+that verifies the run again from its files, `python -m wfMiniAPI.verify <run-dir>`.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ import asyncio
 import json
 import logging
 import os
+import shlex
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -467,6 +469,11 @@ def main(argv=None) -> int:
     print(
         f"[screening] assembled: {summary['agents']} agents, {summary['simulations']} simulations, "
         f"{summary['model_calls']} model calls; checks {'pass' if summary['ok'] else 'FAIL'}",
+        flush=True,
+    )
+    print(
+        "[screening] to verify it again from its files: "
+        f"python -m wfMiniAPI.verify {shlex.quote(str(run_dir))}",
         flush=True,
     )
     return rc or (0 if summary["ok"] else 1)

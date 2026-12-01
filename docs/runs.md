@@ -87,8 +87,11 @@ block's tasks in telemetry.
   anything else its `str()`.
 - **Offline.** The run's `verify()` also writes `<session>.wfminiapi.manifest.json`, with
   paths relative to its directory, so the run directory can be moved.
-  `python -m wfMiniAPI.verify <checkpoint dir>` verifies the run again from its files;
+  `python -m wfMiniAPI.verify <dir>` verifies the run again from its files;
   verifiers and checks named as `"module:function"` run again, the others keep the
-  verdict recorded in the run. When the directory holds several runs, pass
-  `--session <run engine's session id>`. A run of one engine with none of the above
-  writes no manifest and sees no change.
+  verdict recorded in the run. `<dir>` is the run engine's checkpoint directory or one
+  above it, such as the run directory: with no manifest in it, verify looks up to three
+  levels below. When it finds several runs, it names them: pass one's directory, or
+  `--session <run engine's session id>`. It exits 0 (complete and valid), 3 (incomplete
+  telemetry), 4 (a check failed) or 5 (no run to verify, or a directory it cannot read).
+  A run of one engine with none of the above writes no manifest and sees no change.
