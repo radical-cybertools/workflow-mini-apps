@@ -302,10 +302,9 @@ def find_run(directory: str | Path, session: str | None = None) -> tuple[Path, d
     listed = "; ".join(
         f"{os.path.relpath(p, d) if p != d else '.'} (session {m['session_id']})" for p, m in runs
     )
-    raise NoRunFound(
-        f"{len(runs)} runs {where}: {listed}. Pass one of these directories, or the session "
-        "(--session)"
-    )
+    apart = len({p for p, _ in runs}) == len(runs)  # each in a directory of its own
+    how = "one of these directories, or the session" if apart else "the session"
+    raise NoRunFound(f"{len(runs)} runs {where}: {listed}. Pass {how} (--session)")
 
 
 def _where(d: Path, relative: str | None, absolute: str | None) -> Path:

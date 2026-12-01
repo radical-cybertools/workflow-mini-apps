@@ -144,8 +144,9 @@ def test_details_and_counts_that_are_not_json_do_not_break_verify(tmp_path):
 def test_two_runs_in_one_checkpoint_directory_verify_by_session(tmp_path):
     _, first = run("parts_ok", tmp_path)
     _, second = run("parts_ok", tmp_path)
-    out = offline(tmp_path)
-    assert out.returncode == 3 and first["run_id"] in out.stdout  # which run? it says
+    out = offline(tmp_path)  # which run? it says, and exits 5: no run to verify yet
+    assert out.returncode == 5 and out.stdout == "", out.stdout[-2000:]
+    assert first["run_id"] in out.stderr and "--session" in out.stderr
     for res in (first, second):
         out = offline(tmp_path, None, "--session", res["run_id"])
         assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-2000:]

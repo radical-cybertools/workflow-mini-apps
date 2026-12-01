@@ -157,6 +157,17 @@ def test_verify_names_the_runs_below_and_takes_the_session(tmp_path, capsys):
     assert "asyncflow.session.x" in capsys.readouterr().err
 
 
+def test_two_runs_in_one_directory_need_the_session(tmp_path, capsys):
+    from wfMiniAPI.verify import NO_RUN
+
+    a_run(tmp_path / "launcher", "asyncflow.session.a")
+    a_run(tmp_path / "launcher", "asyncflow.session.b")
+    assert verify(tmp_path / "launcher") == NO_RUN
+    err = capsys.readouterr().err
+    assert "asyncflow.session.a" in err and "asyncflow.session.b" in err
+    assert "--session" in err and "directories" not in err  # one directory: only the session helps
+
+
 def test_verify_looks_only_a_few_levels_below(tmp_path, capsys):
     from wfMiniAPI.telemetry.run import SEARCH_DEPTH
     from wfMiniAPI.verify import NO_RUN
