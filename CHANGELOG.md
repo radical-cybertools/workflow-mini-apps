@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.3.1 (2026-12-01)
+
+### Changed
+
+- **Breaking: `python -m wfMiniAPI.verify` exits 5 when it has no run to verify.** That covers
+  no manifest in the directory or up to three levels below it, an unknown `--session`, and
+  several runs with no `--session`. It prints the reason on stderr and no report. Before, these
+  exited 3 ("telemetry incomplete"), with a report. A script that reads exit 3 as "no run"
+  should test for 5; 0, 3 and 4 keep their meaning.
+
 ### Fixed
 
 - **`python -m wfMiniAPI.verify` takes the run directory a mini-app prints.** When the

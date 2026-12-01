@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wfMiniAPI"
-version = "0.3.0"
+version = "0.3.1"
 description = "Emulation kernels and building blocks for RADICAL workflow mini-apps"
 readme = "README.md"
 license = "MIT"
