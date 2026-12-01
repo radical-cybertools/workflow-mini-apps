@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`python -m wfMiniAPI.verify` takes the run directory a mini-app prints.** When the
+  directory holds no manifest, it looks up to three levels below it: with one run there, it
+  verifies it; with several, it names them, so you pass one's directory or `--session`. With
+  no run to verify it exits 5 and says why on stderr; before, it exited 3 ("telemetry
+  incomplete") with an empty report. Its `--help` lists the exit codes. `find_run` and
+  `NoRunFound` (`wfMiniAPI.telemetry.run`) do the search; `verify_run` uses them.
+- **agentic-screening installs AUTONMI 0.1.1 from PyPI** (`autonmi-py`), now that AUTONMI is
+  public; its README keeps a recipe from a clone of AUTONMI at the release's commit, with no
+  `--no-deps`, as AUTONMI's pins and the `workflow` extra now agree. The example pins the
+  release and its commit (`screening/pin.py`): AUTONMI from PyPI matches by its version,
+  without the warning every install from PyPI printed before, and a clone still matches by
+  its commit. The script's last line is the command that verifies the run again.
+
 ## 0.3.0 (2026-11-30)
 
 ### Dependencies

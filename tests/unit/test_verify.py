@@ -97,3 +97,81 @@ def test_notes_are_reported_and_do_not_make_telemetry_incomplete(tmp_path):
     assert report.to_dict()["notes"] == ("RunEnded not in the checkpoint",)
     missing = verify_checkpoint(tmp_path / "missing", SID, notes=("n",))
     assert missing.notes == ("n",) and not missing.telemetry_complete
+
+
+# --- python -m wfMiniAPI.verify: the run directory a mini-app prints, and its exit codes -------
+
+
+def a_run(checkpoint_dir, session, part=""):
+    """A run's checkpoint and manifest, as a MiniApp with parts or checks writes them."""
+    from wfMiniAPI.telemetry.run import write_manifest
+
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    started = {**event("wfminiapi.RunStarted"), "session_id": session}
+    (checkpoint_dir / f"{session}.1.telemetry.jsonl").write_text(json.dumps(started) + "\n")
+    write_manifest(
+        checkpoint_dir / f"{session}.wfminiapi.manifest.json",
+        {"run_id": session, "session_id": session, "part": part, "parameters": {"who": session}},
+    )
+
+
+def verify(*argv):
+    from wfMiniAPI.verify import main
+
+    return main([str(a) for a in argv])
+
+
+def test_verify_finds_the_run_below_the_run_directory(tmp_path, capsys):
+    a_run(tmp_path / "run" / "launcher", "asyncflow.session.a")
+    a_run(tmp_path / "run" / "populations" / "p000", "asyncflow.session.p0", part="p000")
+    assert verify(tmp_path / "run") == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out)["parameters"] == {"who": "asyncflow.session.a"}
+    assert "launcher" in err  # says which run it verifies
+    assert verify(tmp_path / "run" / "launcher") == 0  # the checkpoint directory, as before
+
+
+def test_verify_without_a_run_has_its_own_exit_code(tmp_path, capsys):
+    from wfMiniAPI.verify import NO_RUN
+
+    assert NO_RUN not in (0, 1, 2, 3, 4)
+    (tmp_path / "run" / "app").mkdir(parents=True)
+    assert verify(tmp_path / "run") == NO_RUN
+    out, err = capsys.readouterr()
+    assert out == "" and "no run's" in err and "manifest" in err
+    assert verify(tmp_path / "missing") == NO_RUN
+
+
+def test_verify_names_the_runs_below_and_takes_the_session(tmp_path, capsys):
+    from wfMiniAPI.verify import NO_RUN
+
+    a_run(tmp_path / "runs" / "one" / "launcher", "asyncflow.session.a")
+    a_run(tmp_path / "runs" / "two" / "launcher", "asyncflow.session.b")
+    assert verify(tmp_path / "runs") == NO_RUN
+    err = capsys.readouterr().err
+    for said in ("one/launcher", "two/launcher", "asyncflow.session.a", "--session"):
+        assert said in err, err
+    assert verify(tmp_path / "runs", "--session", "asyncflow.session.b") == 0
+    assert json.loads(capsys.readouterr().out)["parameters"] == {"who": "asyncflow.session.b"}
+    assert verify(tmp_path / "runs", "--session", "asyncflow.session.x") == NO_RUN
+    assert "asyncflow.session.x" in capsys.readouterr().err
+
+
+def test_verify_looks_only_a_few_levels_below(tmp_path, capsys):
+    from wfMiniAPI.telemetry.run import SEARCH_DEPTH
+    from wfMiniAPI.verify import NO_RUN
+
+    a_run((tmp_path / "near").joinpath(*["d"] * SEARCH_DEPTH), "asyncflow.session.a")
+    assert verify(tmp_path / "near") == 0
+    a_run((tmp_path / "far").joinpath(*["d"] * (SEARCH_DEPTH + 1)), "asyncflow.session.b")
+    assert verify(tmp_path / "far") == NO_RUN
+
+
+def test_a_found_run_whose_checkpoint_is_gone_is_incomplete_not_missing(tmp_path, capsys):
+    a_run(tmp_path / "run" / "launcher", "asyncflow.session.a")
+    for f in (tmp_path / "run" / "launcher").glob("*.telemetry.jsonl"):
+        f.unlink()
+    assert verify(tmp_path / "run") == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["session_id"] == "asyncflow.session.a"
+    assert not report["telemetry_complete"] and report["exit_hint"] == 3

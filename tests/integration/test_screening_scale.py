@@ -535,7 +535,7 @@ def test_submit_refuses_a_run_directory_that_holds_an_earlier_try(tmp_path):
 # --- the report, on run directories written here ---------------------------------------------
 
 
-PIN = "cdda559fcd78dbf42671305c3fdb0b6fa97d451b"
+PIN = "56da705c31ab38d401168cd0a7a898ae077f6254"
 
 
 def write_run(
@@ -642,7 +642,7 @@ def test_the_report_verifies_every_agent_and_says_where_the_time_went(tmp_path):
     assert "start-up 50 s" in text and "2.38 times the simulations' bound of 50 s" in text
     assert "test COMPLETED, waited 0:00:30, ran 00:01:30; campaign COMPLETED, waited 0:12" in text
     assert "140 model calls" in text
-    assert "autonmi: cdda559fcd78, the pinned commit" in text
+    assert "autonmi: 56da705c31ab, the pinned commit" in text
     shown = report("show", run)
     assert shown.stdout.splitlines() == out["lines"]
 
@@ -661,7 +661,22 @@ def test_without_a_summary_the_report_verifies_the_agents_the_rows_have(tmp_path
     assert "agents: 10 of 20 verify, from their rows" in r.stdout
     assert out["populations_without_rows"] == ["p001"]
     assert "populations that wrote no rows: p001" in r.stdout
-    assert "autonmi: 6c1ff80, NOT the pinned cdda559fcd78" in r.stdout
+    assert "autonmi: 6c1ff80, NOT the pinned 56da705c31ab" in r.stdout
+
+
+def test_the_report_names_a_release_from_a_package_index_by_its_version(tmp_path):
+    """AUTONMI from PyPI: no record gives its commit, its version names its files."""
+    for version, said in (
+        ("0.1.1", "autonmi: release 0.1.1 from a package index, the pinned release"),
+        ("0.1.0", "autonmi: release 0.1.0 from a package index, NOT the pinned 0.1.1"),
+    ):
+        run = tmp_path / version / "scale-1k-stub"
+        write_run(run)
+        release = {"commit": None, "dirty": None, "from": "index", "version": version}
+        pin = {**release, "pin": PIN, "pin_version": "0.1.1", "matches_pin": version == "0.1.1"}
+        (run / "autonmi.json").write_text(json.dumps(pin))
+        r = report("write", run)
+        assert said in r.stdout, r.stdout
 
 
 def test_a_run_of_another_size_than_the_rung_fails(tmp_path):

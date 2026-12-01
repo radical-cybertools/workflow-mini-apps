@@ -28,6 +28,10 @@ fields, see [Telemetry](../telemetry.md#the-report).
 
 ::: wfMiniAPI.telemetry.run.verify_run
 
+::: wfMiniAPI.telemetry.run.find_run
+
+::: wfMiniAPI.telemetry.run.NoRunFound
+
 ::: wfMiniAPI.api.preflight.require_dragon
 
 ::: wfMiniAPI.api.preflight.BackendUnavailableError

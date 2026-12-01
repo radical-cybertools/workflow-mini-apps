@@ -34,9 +34,11 @@ from .verify import MiniAppReport, verify_checkpoint
 __all__ = [
     "Component",
     "ComponentReport",
+    "NoRunFound",
     "PartRef",
     "Run",
     "assemble",
+    "find_run",
     "jsonable",
     "resolve",
     "valid_name",
@@ -44,6 +46,7 @@ __all__ = [
 ]
 
 MANIFEST_SUFFIX = ".wfminiapi.manifest.json"
+SEARCH_DEPTH = 3  # how many levels below the directory given verify looks for a run's manifest
 
 
 @dataclass(frozen=True)
@@ -239,28 +242,69 @@ def _no_run(why: str) -> MiniAppReport:
     return MiniAppReport("", None, False, reasons=(why,))
 
 
-def _pick_manifest(d: Path, session: str | None) -> tuple[dict | None, str]:
-    """The manifest to verify: the session's, or the only run's (parts' manifests aside)."""
-    manifests = []
+class NoRunFound(LookupError):
+    """No run to verify: no run's manifest in the directory or below it, none for the session
+    asked, or several runs and no session to choose one."""
+
+
+def _manifests(d: Path) -> list[tuple[Path, dict]]:
+    """The manifests in directory ``d``, each with its directory."""
+    found = []
     for path in sorted(d.glob(f"*{MANIFEST_SUFFIX}")):
         try:
             m = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
         if isinstance(m, dict) and m.get("session_id"):
-            manifests.append(m)
+            found.append((d, m))
+    return found
+
+
+def _below(d: Path, depth: int) -> list[tuple[Path, dict]]:
+    """The manifests up to ``depth`` levels below ``d``, in a stable order."""
+    found = []
+    for root, dirs, _files in os.walk(d):
+        dirs.sort()
+        level = len(Path(root).relative_to(d).parts)
+        if level >= depth:
+            dirs[:] = []  # no deeper
+        if level:
+            found += _manifests(Path(root))
+    return found
+
+
+def find_run(directory: str | Path, session: str | None = None) -> tuple[Path, dict]:
+    """The run to verify, and the directory its manifest is in (its engine's checkpoint
+    directory): the manifest in ``directory``, or, when it holds none, the one up to
+    ``SEARCH_DEPTH`` levels below it, so that a run directory with the engine's checkpoint
+    directory inside it works too. ``session`` picks the run when there are several; without
+    it, a part's manifest beside a run's is not a run. Raises ``NoRunFound``, which says why
+    and names the runs found."""
+    d = Path(directory)
+    if not d.is_dir():
+        raise NoRunFound(f"{d} is not a directory")
+    found, where = _manifests(d), f"in {d}"
+    if not found:
+        found, where = _below(d, SEARCH_DEPTH), f"in {d} or up to {SEARCH_DEPTH} levels below it"
     if session:
-        for m in manifests:
-            if m["session_id"] == session:
-                return m, ""
-        return None, f"no manifest for session {session} in {d}"
-    runs = [m for m in manifests if not m.get("part")] or manifests
+        runs = [(p, m) for p, m in found if m["session_id"] == session]
+        if not runs:
+            raise NoRunFound(f"no manifest for session {session} {where}")
+    else:
+        runs = [(p, m) for p, m in found if not m.get("part")] or found
+        if not runs:
+            raise NoRunFound(
+                f"no run's *{MANIFEST_SUFFIX} {where}; a MiniApp writes one beside its "
+                "checkpoint only for a run with parts, components, checks or parameters"
+            )
     if len(runs) == 1:
-        return runs[0], ""
-    sessions = ", ".join(m["session_id"] for m in runs) or "none"
-    return None, (
-        f"expected one run's *{MANIFEST_SUFFIX} in {d}, found {len(runs)} "
-        f"(sessions: {sessions}): pass the session to verify"
+        return runs[0]
+    listed = "; ".join(
+        f"{os.path.relpath(p, d) if p != d else '.'} (session {m['session_id']})" for p, m in runs
+    )
+    raise NoRunFound(
+        f"{len(runs)} runs {where}: {listed}. Pass one of these directories, or the session "
+        "(--session)"
     )
 
 
@@ -273,13 +317,15 @@ def _where(d: Path, relative: str | None, absolute: str | None) -> Path:
 
 
 def verify_run(directory: str | Path, session: str | None = None) -> MiniAppReport:
-    """Verify a run again from its files: the manifest in ``directory`` (the run engine's
-    checkpoint directory), its checkpoint, its parts' reports, its components' files.
-    ``session`` picks the run when the directory holds more than one."""
-    d = Path(directory)
-    m, why = _pick_manifest(d, session)
-    if m is None:
-        return _no_run(why)
+    """Verify a run again from its files: its manifest, its checkpoint, its parts' reports,
+    its components' files. ``directory`` is the run engine's checkpoint directory or a
+    directory above it, such as the run directory (``find_run``); ``session`` picks the run
+    when there are several. With no run to verify, the report is incomplete and its reasons
+    say why; ``python -m wfMiniAPI.verify`` exits with a code of its own for that."""
+    try:
+        d, m = find_run(directory, session)
+    except NoRunFound as exc:
+        return _no_run(str(exc))
     base = verify_checkpoint(
         d,
         m["session_id"],
