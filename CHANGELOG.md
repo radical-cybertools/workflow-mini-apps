@@ -8,7 +8,9 @@
   directory holds no manifest, it looks up to three levels below it: with one run there, it
   verifies it; with several, it names them, so you pass one's directory or `--session`. With
   no run to verify it exits 5 and says why on stderr; before, it exited 3 ("telemetry
-  incomplete") with an empty report. Its `--help` lists the exit codes. `find_run` and
+  incomplete") with an empty report. A directory it cannot read, such as another user's run,
+  exits 5 and says so, with no traceback; a checkpoint it cannot read makes the telemetry
+  incomplete (exit 3). Its `--help` lists the exit codes. `find_run` and
   `NoRunFound` (`wfMiniAPI.telemetry.run`) do the search; `verify_run` uses them.
 - **agentic-screening installs AUTONMI 0.1.1 from PyPI** (`autonmi-py`), now that AUTONMI is
   public; its README keeps a recipe from a clone of AUTONMI at the release's commit, with no

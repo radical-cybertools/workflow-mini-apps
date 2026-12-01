@@ -244,7 +244,7 @@ def _no_run(why: str) -> MiniAppReport:
 
 class NoRunFound(LookupError):
     """No run to verify: no run's manifest in the directory or below it, none for the session
-    asked, or several runs and no session to choose one."""
+    asked, several runs and no session to choose one, or a directory that cannot be read."""
 
 
 def _manifests(d: Path) -> list[tuple[Path, dict]]:
@@ -281,8 +281,13 @@ def find_run(directory: str | Path, session: str | None = None) -> tuple[Path, d
     it, a part's manifest beside a run's is not a run. Raises ``NoRunFound``, which says why
     and names the runs found."""
     d = Path(directory)
-    if not d.is_dir():
-        raise NoRunFound(f"{d} is not a directory")
+    try:  # glob and os.walk would skip a directory they cannot list, and say nothing
+        with os.scandir(d):
+            pass
+    except (FileNotFoundError, NotADirectoryError):
+        raise NoRunFound(f"{d} is not a directory") from None
+    except OSError as exc:  # such as a directory, or one above it, closed to you
+        raise NoRunFound(f"cannot read {d}: {exc.strerror or exc}") from None
     found, where = _manifests(d), f"in {d}"
     if not found:
         found, where = _below(d, SEARCH_DEPTH), f"in {d} or up to {SEARCH_DEPTH} levels below it"

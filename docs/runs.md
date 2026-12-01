@@ -93,5 +93,5 @@ block's tasks in telemetry.
   above it, such as the run directory: with no manifest in it, verify looks up to three
   levels below. When it finds several runs, it names them: pass one's directory, or
   `--session <run engine's session id>`. It exits 0 (complete and valid), 3 (incomplete
-  telemetry), 4 (a check failed) or 5 (no run to verify). A run of one engine with none
-  of the above writes no manifest and sees no change.
+  telemetry), 4 (a check failed) or 5 (no run to verify, or a directory it cannot read).
+  A run of one engine with none of the above writes no manifest and sees no change.

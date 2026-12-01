@@ -16,7 +16,8 @@ Prints the report as JSON. The exit status:
 - 3: the telemetry is incomplete (the report's ``reasons`` say why);
 - 4: the telemetry is complete, but a check failed;
 - 5: no run to verify: no manifest in the directory or below it, none for the session asked,
-  or several runs and no session. It prints why on stderr, and no report;
+  several runs and no session, or a directory it cannot read. It prints why on stderr, and
+  no report;
 - 2: the arguments are wrong.
 
 0, 3 and 4 are the report's ``exit_hint``.
