@@ -593,7 +593,7 @@ def describe(out: dict) -> list[str]:
         )
         lines.append(text)
     elif pin:  # the AUTONMI commit the run imported, against the mini-app's AUTONMI_COMMIT
-        text = f"autonmi: {(pin.get('commit') or 'an unknown commit')[:12]}"
+        text = f"autonmi: {(pin.get('commit') or '')[:12] or 'an unknown commit'}"
         if pin.get("matches_pin"):
             text += ", the pinned commit"
         else:

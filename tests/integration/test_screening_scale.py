@@ -679,6 +679,17 @@ def test_the_report_names_a_release_from_a_package_index_by_its_version(tmp_path
         assert said in r.stdout, r.stdout
 
 
+def test_the_report_says_an_unknown_commit_in_full(tmp_path):
+    """AUTONMI installed from a directory: no record gives its commit, and it is no release."""
+    run = tmp_path / "scale-1k-stub"
+    write_run(run)
+    unknown = {"commit": None, "dirty": None, "from": None, "version": "0.1.1"}
+    pin = {**unknown, "pin": PIN, "pin_version": "0.1.1", "matches_pin": False}
+    (run / "autonmi.json").write_text(json.dumps(pin))
+    r = report("write", run)
+    assert f"autonmi: an unknown commit, NOT the pinned {PIN[:12]}" in r.stdout, r.stdout
+
+
 def test_a_run_of_another_size_than_the_rung_fails(tmp_path):
     """AUTONMI_ARGS cannot change --agents any more; the report checks it all the same."""
     run = tmp_path / "scale-1k-stub"

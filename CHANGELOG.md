@@ -16,6 +16,8 @@
   release and its commit (`screening/pin.py`): AUTONMI from PyPI matches by its version,
   without the warning every install from PyPI printed before, and a clone still matches by
   its commit. The script's last line is the command that verifies the run again.
+- **The scale report says "an unknown commit" in full** for AUTONMI installed from a
+  directory; it printed "an unknown c".
 
 ## 0.3.0 (2026-11-30)
 
