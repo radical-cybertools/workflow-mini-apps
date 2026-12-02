@@ -1,0 +1,29 @@
+# DeepDriveMD mini-app: one run that collects EO1 (per-operation) and ER (telemetry) metrics.
+
+home_dir:      "MiniApps"
+results_dir:   "results"       # each run writes results/<timestamp>/ (git-ignored)
+telemetry:     true              # RHAPSODY telemetry: task events, the report, StageTimer and
+                                 # OperationDuration events; false writes stages.jsonl instead
+
+num_iterations: 3                # K: ensemble -> train -> score -> select rounds
+ensemble_size:  4                # N: simulations per iteration
+num_select:     2                # M: sims selected as the next iteration's starts
+train_after_sims: 2              # finished sims that start training and scoring; the rest keep running
+kill_probability: 0.5            # chance each still-running sim is killed after scoring
+
+
+mat_size: 10000                   # simulation matrix size (mat_size x mat_size)
+num_step: 100                    # matrix steps per simulation
+
+training:
+  num_epochs:      100
+  num_mult:        10
+  preprocess_time: 20            # seconds
+
+inference:
+  num_epochs:      100
+  num_mult:        1
+  preprocess_time: 20            # seconds
+
+outputs:
+  keep: false                    # delete the run's data at the end unless true
