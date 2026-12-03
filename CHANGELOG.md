@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- **`examples/deepdrivemd/`:** the DeepDriveMD loop (ensemble, train, score, select, next ensemble),
+  translated from DeepDriveSim's `workflows/miniapps_workflow`. Stages are executable tasks that Dragon
+  places, and one run records per-operation timings (`op_log`) and telemetry.
+
 ## 0.3.1 (2026-12-01)
 
 ### Changed

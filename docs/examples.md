@@ -20,6 +20,7 @@ awaits the first tasks, then creates the next ones, often based on their results
 | [motif_4](#motif_4-digital-replica) | a digital replica | 105 |
 | [motif_6](#motif_6-adaptive-training) | adaptive training (hyperparameter search) | varies |
 | [dragon-mpi](#dragon-mpi-mpi-tasks) | a pipeline of MPI tasks | 4 |
+| [deepdrivemd](#deepdrivemd-ai-steered-ensemble) | the DeepDriveMD loop: ensemble, train, score, select | 3 rounds × (4 sims + 3 stages) |
 | [agentic-screening](#agentic-screening-a-campaign-of-agents) | a materials-screening campaign of AI agents | varies |
 
 ## motif_2: multistage pipeline
@@ -169,6 +170,24 @@ If the build does not find the parallel HDF5, set `HDF5_DIR` to its install dire
     stages are not submitted. Each stage reads `read_size_bytes` (from `config.yaml`)
     per rank from it, so the file must hold at least `read_size_bytes` × `ranks` bytes
     for every stage.
+
+## deepdrivemd: AI-steered ensemble
+
+`examples/deepdrivemd/miniapp_deepdrivemd.py`, scope `deepdrivemd`. The DeepDriveMD loop: each
+iteration runs an ensemble of simulations, trains a model on them, scores them by inference, and
+selects the best as the starts of the next ensemble. Every stage runs one script; Dragon places the tasks.
+The run records both per-operation timings and telemetry. Its README gives the config and the
+stand-ins.
+
+```mermaid
+flowchart LR
+    S["simulate × N"] --> T["train"] --> A["inference: score"] --> SEL["select M"]
+    SEL -.->|"next iteration"| S
+```
+
+```shell
+cd examples/deepdrivemd && dragon -s miniapp_deepdrivemd.py
+```
 
 ## agentic-screening: a campaign of agents
 

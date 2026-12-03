@@ -7,7 +7,11 @@ build/
 # run artefacts of the examples (telemetry checkpoints, the shared ./data_0.h5 of a preserved bug)
 examples/**/telemetry/
 examples/**/data_*.h5
+# results of the example runs (one timestamped directory per run)
+examples/**/results/
 # tools/validate_node.sh output
 validation-*.tar.gz
 # the scale ladder's site settings (examples/agentic-screening/jobs/README.md)
 examples/agentic-screening/jobs/local.env
+asyncflow.session*/
+ddict_orc*
