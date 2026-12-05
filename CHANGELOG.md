@@ -28,17 +28,23 @@
   and the prompt's last step asks the agent to reply with it instead of the word DONE. Dragon's
   agent loop gives the final answer as soon as the model has the data the answer needs, and an
   answer of DONE needs nothing from `report`: on Dragon's agents with Qwen3-8B, no agent called
-  `report` in its first turn. With the receipt, the answer needs what only `report` returns. The
-  model calls per agent are the same, `report` then the answer, and no check reads the answer.
-  Off, the prompt is the one earlier results used, word for word. The flag works on both sides,
-  so a local run can use the same prompt; `--remote` without it warns.
+  `report` in its first turn, and 4 of 16 and 32 of 64 agents verified. With the receipt, the
+  answer needs what only `report` returns: a rerun on another GPU verified 15 of 16 and 47 of 64,
+  so part of the gain may come from the GPU. It works through the nudge, not in the first turn:
+  still no agent called `report` in its first turn, and some first answers made up a receipt of
+  their own; after the nudge nearly all agents whose first turn did not fail called `report` and
+  quoted its receipt. The model calls per agent are the same, `report` then the answer, and no
+  check reads the answer. Off, the prompt is the one earlier results used, word for word. The
+  flag works on both sides, so a local run can use the same prompt; `--remote` without it warns.
 
 ### Known issues
 
 - **On Dragon's agents (Dragon 0.15), a tool request cut off before its last closing brace fails
   its agent's turn.** Dragon's agent loop repairs a cut-off final answer, not a cut-off tool
-  request (one agent of 64 in one run). agentic-screening's checks stay strict: the check of the
-  model calls fails and names the agent.
+  request. Each such reply ran to the token limit (`max_tokens`). It was one agent of 64 in one
+  run, and 15 of 64, each at its first model call, in a second run on another GPU; why the two
+  runs differ is not known. agentic-screening's checks stay strict: the check of the model calls
+  fails and names the agent.
 
 ## 0.3.1 (2026-12-01)
 
