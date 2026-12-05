@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- **agentic-screening checks its model calls on AUTONMI's remote side.** With AUTONMI's
+  remote-side agents (`PopulationConfig.remote`, in no AUTONMI release yet), an engine such as
+  Dragon's agents makes the model calls, and the screening's listener on the fleet hears none.
+  `model_calls_as_scripted` then reads AUTONMI's remote-side row fields: the engine's
+  `model_calls`, which must match the script, with no failed turn (`turns_failed`) and no turn
+  whose usage is missing or partial (`usage_partial`). A row without one of the fields fails the
+  check. An agent with wrong keys may make one call more per wrong key, as nothing groups them
+  by reply. A remote-side run that asks for a thinking budget fails
+  `thinking_budget_reaches_the_model`. The side comes from the rows, which carry the remote-side
+  fields exactly when the population config sets `remote`; `Screening(remote=...)` overrides it.
+  The check lives in `screening/calls.py`, which needs no framework. A local run's rows and
+  checks are as before, and the example still pins AUTONMI 0.1.1, which has no remote side.
+
 ## 0.3.1 (2026-12-01)
 
 ### Changed

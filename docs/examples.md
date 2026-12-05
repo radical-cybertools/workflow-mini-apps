@@ -204,6 +204,9 @@ the release the example's README names. The tests skip this example without the 
 Its stub model runs the campaign on CPUs only, and `--model openai` uses vLLM servers. Each
 simulation spins a CPU core for a seeded duration, or runs one of wfMiniAPI's compute kernels
 for it (`--sim-kernel`). The example's README lists its flags, its recipes and the run's checks.
+With AUTONMI's remote-side agents (experimental, in no AUTONMI release yet), an engine such as
+Dragon's agents makes the model calls, and the check of the model calls reads AUTONMI's turn
+counts instead; the README's "On the remote side" says how.
 
 Its `jobs/scale` runs the campaign at fixed sizes, from 1,000 agents on one node to 300,000 on
 30, as a chain of Slurm jobs, with Dragon across the nodes; its `jobs/README.md` says how.

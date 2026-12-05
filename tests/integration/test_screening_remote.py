@@ -1,0 +1,488 @@
+"""The agentic screening's check of the model calls on the remote side (``screening/calls.py``).
+
+With AUTONMI's remote-side agents (``PopulationConfig.remote``), an engine makes the model calls,
+and the screening's listener on the fleet hears none of them: the check reads AUTONMI's remote-side
+row fields instead. The tests of ``calls`` need no framework; those of the agent definition need
+AUTONMI; the end-to-end runs need AUTONMI's remote side, which no release has yet (they skip
+without it).
+"""
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+EXAMPLE = REPO / "examples" / "agentic-screening"
+HERE = Path(__file__).resolve().parent
+
+
+def _installed(*modules: str) -> bool:
+    try:
+        return all(importlib.util.find_spec(m) is not None for m in modules)
+    except ModuleNotFoundError:
+        return False
+
+
+needs_framework = pytest.mark.skipif(
+    not _installed("autonmi.campaign", "flowgentic.telemetry"),
+    reason="needs the AUTONMI framework (installed separately)",
+)
+
+
+@pytest.fixture
+def screening(monkeypatch):
+    """The example's package, on the path."""
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+    from screening import calls
+    from screening.benchmark import Benchmark
+
+    return calls, Benchmark
+
+
+def remote_row(bench, i: int, sims: int = 2, **fields) -> dict:
+    """A row as AUTONMI gives a remote-side agent's that followed the workflow: the screening's
+    fields, AUTONMI's, and its remote-side fields (one turn, the script's calls, full usage)."""
+    cid = f"mat-{i:06d}"
+    row = {
+        "agent_id": cid,
+        "cid": cid,
+        "sims": [(500.0, 0.01, f"res/{cid}/call-{k}") for k in range(sims)],
+        "sim_seconds": [[0.01, 0.0101]] * sims,
+        "simulations": sims,
+        "analyses": sims,
+        "store_misses": 0,
+        "wrong_keys": [],
+        "wrong_key_calls": 0,
+        "report": None,
+        "finished": True,
+        "status": "done",
+        "model_calls": bench.model_calls_per_agent(sims),
+        "model_wait_s": None,
+        "model_service_s": None,
+        "turns": 1,
+        "turns_failed": 0,
+        "prompt_tokens": 900,
+        "output_tokens": 120,
+        "cached_prompt_tokens": 64,
+        "usage_partial": 0,
+        "session_ended": False,
+        "pipeline": "qwen",
+    }
+    row.update(fields)
+    return row
+
+
+def local_row(bench, i: int, sims: int = 2, **fields) -> dict:
+    """A row as AUTONMI 0.1.1 gives a local-side agent's: no remote-side fields."""
+    row = remote_row(bench, i, sims, model_wait_s=0.1, model_service_s=0.5, **fields)
+    for f in ("turns", "turns_failed", "prompt_tokens", "output_tokens", "cached_prompt_tokens"):
+        del row[f]
+    for f in ("usage_partial", "session_ended", "pipeline"):
+        del row[f]
+    return row
+
+
+# --- the check, without the framework ----------------------------------------------------------
+
+
+def test_a_remote_side_run_passes_on_autonmi_s_fields(screening):
+    calls, Benchmark = screening
+    bench = Benchmark(agents=4)
+    rows = [remote_row(bench, i, sims=2 + i % 2) for i in range(4)]
+    rows[3]["pipeline"] = "other"
+    ok, detail = calls.model_calls(bench, rows)
+    assert ok, detail
+    assert detail["side"] == "remote"
+    assert detail["model_calls"] == detail["scripted"] == detail["scripted_most"]
+    assert detail["model_calls"] == sum(bench.model_calls_per_agent(len(r["sims"])) for r in rows)
+    assert detail["turns"] == 4 and detail["turns_failed"] == detail["usage_partial"] == 0
+    assert detail["prompt_tokens"] == 3600 and detail["output_tokens"] == 480
+    assert detail["cached_prompt_tokens"] == 256 and detail["sessions_ended"] == 0
+    assert detail["pipelines"] == {"other": 1, "qwen": 3}
+    assert detail["thinking_tokens"] is None  # the engine reports none
+    assert detail["missing"] == {} and detail["examples"] == {}
+
+
+def test_the_side_is_the_rows_and_a_local_run_s_check_is_as_before(screening):
+    """Rows without AUTONMI's remote-side fields are a local run's: the check and its detail are
+    the ones the screening had before it had a remote side."""
+    calls, Benchmark = screening
+    bench = Benchmark(agents=3)
+    rows = [local_row(bench, i) for i in range(3)]
+    rows[0].update(nudges=1, model_calls=rows[0]["model_calls"] + 1)
+    rows[1].update(
+        wrong_keys=["k1", "k2"], wrong_key_calls=1, model_calls=rows[1]["model_calls"] + 1
+    )
+    assert not calls.remote_rows(rows)
+    ok, detail = calls.model_calls(bench, rows)
+    scripted = sum(bench.model_calls_per_agent(2) for _ in rows) + 2
+    assert ok and detail == {
+        "model_calls": scripted,
+        "scripted": scripted,
+        "nudges": 1,
+        "wrong_key_calls": 1,
+    }
+    rows[2]["model_calls"] += 1
+    assert not calls.model_calls(bench, rows)[0]
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "model_calls",
+        "turns",
+        "turns_failed",
+        "prompt_tokens",
+        "output_tokens",
+        "cached_prompt_tokens",
+        "usage_partial",
+        "session_ended",
+        "pipeline",
+    ],
+)
+def test_a_row_without_one_of_autonmi_s_fields_fails_and_names_it(screening, field):
+    calls, Benchmark = screening
+    bench = Benchmark(agents=3)
+    rows = [remote_row(bench, i) for i in range(3)]
+    del rows[1][field]
+    ok, detail = calls.model_calls(bench, rows)
+    assert not ok
+    assert detail["side"] == "remote" and detail["missing"] == {field: 1}
+    assert detail["examples"]["fields missing"] == ["mat-000001"]
+
+
+@pytest.mark.parametrize("value", [None, -1, 1.5, True, "3"])
+def test_a_count_that_is_not_a_whole_number_counts_as_missing(screening, value):
+    calls, Benchmark = screening
+    bench = Benchmark(agents=2)
+    rows = [remote_row(bench, i) for i in range(2)]
+    rows[0]["usage_partial"] = value
+    ok, detail = calls.model_calls(bench, rows)
+    assert not ok and detail["missing"] == {"usage_partial": 1}
+
+
+def test_usage_missing_or_partial_fails_even_when_the_calls_match(screening):
+    """A turn whose usage the engine did not report, or reported in part, leaves its calls
+    uncounted: the check cannot pass, whatever the sum."""
+    calls, Benchmark = screening
+    bench = Benchmark(agents=3)
+    rows = [remote_row(bench, i) for i in range(3)]
+    rows[2]["usage_partial"] = 1
+    ok, detail = calls.model_calls(bench, rows)
+    assert not ok
+    assert detail["model_calls"] == detail["scripted"]  # the sum alone would pass
+    assert detail["usage_partial"] == 1
+    assert detail["examples"] == {"usage missing or partial": ["mat-000002"]}
+
+
+def test_a_failed_turn_fails_the_check(screening):
+    calls, Benchmark = screening
+    bench = Benchmark(agents=3)
+    rows = [remote_row(bench, i) for i in range(3)]
+    rows[0].update(turns=0, turns_failed=1, status="failed", finished=False)
+    ok, detail = calls.model_calls(bench, rows)
+    assert not ok
+    assert detail["turns_failed"] == 1 and detail["turns"] == 2
+    assert detail["examples"] == {"a turn failed": ["mat-000000"]}
+
+
+def test_wrong_keys_allow_one_call_per_agent_up_to_one_per_key(screening):
+    """Nothing on the remote side says which reply carried which wrong key: an agent with k wrong
+    keys made between 1 and k replies more than the script's."""
+    calls, Benchmark = screening
+    bench = Benchmark(agents=3)
+    rows = [remote_row(bench, i) for i in range(3)]
+    script = sum(r["model_calls"] for r in rows)
+    rows[0]["wrong_keys"] = ["a", "b"]
+    rows[1].update(wrong_keys=["c"], model_calls=rows[1]["model_calls"] + 1)
+    got = {}
+    for extra in range(5):
+        rows[0]["model_calls"] = bench.model_calls_per_agent(2) + extra
+        ok, detail = calls.model_calls(bench, rows)
+        got[extra] = ok
+    assert got == {0: False, 1: True, 2: True, 3: False, 4: False}  # rows[1] adds one call
+    assert detail["scripted"] == script + 2 and detail["scripted_most"] == script + 3
+    assert detail["wrong_keys"] == 3 and detail["agents_with_wrong_keys"] == 2
+
+
+def test_a_nudge_is_one_call_more_on_the_remote_side(screening):
+    """A nudge is a second turn, with its own model calls in the engine's usage."""
+    calls, Benchmark = screening
+    bench = Benchmark(agents=2)
+    rows = [remote_row(bench, i) for i in range(2)]
+    rows[1].update(nudges=1, turns=2, model_calls=rows[1]["model_calls"] + 1)
+    ok, detail = calls.model_calls(bench, rows)
+    assert ok, detail
+    assert detail["nudges"] == 1 and detail["turns"] == 3
+
+
+def test_calls_off_the_script_fail_on_the_remote_side(screening):
+    calls, Benchmark = screening
+    bench = Benchmark(agents=2)
+    for change in (+1, -1):
+        rows = [remote_row(bench, i) for i in range(2)]
+        rows[0]["model_calls"] += change
+        ok, detail = calls.model_calls(bench, rows)
+        assert not ok and detail["model_calls"] == detail["scripted"] + change
+
+
+def test_an_ended_session_is_counted(screening):
+    calls, Benchmark = screening
+    bench = Benchmark(agents=2)
+    rows = [remote_row(bench, i) for i in range(2)]
+    rows[1]["session_ended"] = True
+    assert calls.model_calls(bench, rows)[1]["sessions_ended"] == 1
+
+
+def test_the_side_can_be_set_and_is_one_of_two(screening):
+    calls, Benchmark = screening
+    bench = Benchmark(agents=2)
+    rows = [remote_row(bench, i) for i in range(2)]
+    ok, detail = calls.model_calls(bench, rows, side="local")
+    assert ok and "side" not in detail  # AUTONMI's model_calls, read as a local run's
+    ok, detail = calls.model_calls(bench, [local_row(bench, i) for i in range(2)], side="remote")
+    assert not ok and detail["missing"]["turns"] == 2
+    with pytest.raises(ValueError, match="side"):
+        calls.model_calls(bench, rows, side="dragon")
+
+
+def test_the_remote_fields_are_autonmi_s(screening):
+    """The screening keeps its own copy of AUTONMI's remote-side fields, as the release it pins
+    has none: where AUTONMI has them, they are the same."""
+    calls, _ = screening
+    agent = pytest.importorskip("autonmi.agent", reason="needs the AUTONMI framework")
+    if not hasattr(agent, "REMOTE_ROW_FIELDS"):
+        pytest.skip("this AUTONMI has no remote side (0.1.1 has none)")
+    assert calls.REMOTE_FIELDS == tuple(agent.REMOTE_ROW_FIELDS)
+
+
+def test_the_check_imports_no_framework():
+    """`calls` runs where the framework is not installed: it imports none of its packages."""
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import screening.calls; "
+        "bad = [m for m in sys.modules "
+        "if m.split('.')[0] in ('autonmi', 'flowgentic', 'rhapsody')]; "
+        "print(bad); sys.exit(1 if bad else 0)"
+    )
+    import subprocess
+
+    proc = subprocess.run(
+        [sys.executable, "-c", code, str(EXAMPLE)], capture_output=True, text=True, timeout=60
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+# --- the agent definition, with the framework --------------------------------------------------
+
+
+@needs_framework
+def test_the_definition_reads_the_side_from_the_rows_unless_told(screening):
+    calls, Benchmark = screening
+    from autonmi.store import forget_store, open_store
+    from screening.agent import Screening
+
+    bench = Benchmark(agents=2)
+    rows = [remote_row(bench, i) for i in range(2)]
+    spec = "memory:remote-side"
+    store = open_store(spec)
+    try:
+        by_rows = {c.name: c for c in Screening(bench).verify([dict(r) for r in rows], store)}
+        told = Screening(bench, remote=False).verify([dict(r) for r in rows], store)
+        told = {c.name: c for c in told}
+        forced = Screening(bench, remote=True).verify(
+            [local_row(bench, i) for i in range(2)], store
+        )
+        forced = {c.name: c for c in forced}
+    finally:
+        forget_store(spec)
+    assert by_rows["model_calls_as_scripted"].ok
+    assert by_rows["model_calls_as_scripted"].detail["side"] == "remote"
+    assert told["model_calls_as_scripted"].ok
+    assert "side" not in told["model_calls_as_scripted"].detail
+    assert not forced["model_calls_as_scripted"].ok  # told remote, but no remote-side fields
+    assert forced["model_calls_as_scripted"].detail["missing"]["usage_partial"] == 2
+
+
+@needs_framework
+def test_a_thinking_budget_fails_on_the_remote_side_only(screening):
+    """The budget rides on the model call's arguments (`model_kwargs`), which no engine gets: a
+    remote-side run that asks for one fails a check that says so; a local run has no such check."""
+    calls, Benchmark = screening
+    from autonmi.store import forget_store, open_store
+    from screening.agent import Screening
+
+    spec = "memory:thinking"
+    store = open_store(spec)
+    try:
+        bench = Benchmark(agents=2, think_budget=256)
+        remote = {c.name: c for c in Screening(bench).verify([remote_row(bench, 0)], store)}
+        local = {c.name: c for c in Screening(bench).verify([local_row(bench, 0)], store)}
+        plain = Benchmark(agents=2)
+        without = {c.name: c for c in Screening(plain).verify([remote_row(plain, 0)], store)}
+    finally:
+        forget_store(spec)
+    check = remote["thinking_budget_reaches_the_model"]
+    assert not check.ok and check.detail["think_budget"] == 256
+    assert "thinking_budget_reaches_the_model" not in local
+    assert "thinking_budget_reaches_the_model" not in without
+
+
+@needs_framework
+def test_a_row_has_none_for_what_only_the_listener_counts_when_it_heard_nothing(
+    screening, tmp_path
+):
+    """An agent that called tools while the fleet's listener heard none of its replies ran on the
+    remote side: its row has None for the counts only the listener makes. On the local side the
+    listener hears every reply before its tool calls run, so a row there is as before."""
+    calls, Benchmark = screening
+    from autonmi.agent import PopulationContext
+    from screening.agent import Record, Screening
+
+    bench = Benchmark(agents=3, sim_cost_sigma=0.5)
+    heard = Record("mat-000000", asked=2, analyses=2, replies=6, wrong_keys=["x"])
+    heard.wrong_key_replies.add(3)
+    unheard = Record("mat-000001", asked=2, analyses=2, wrong_keys=["y", "z"], report={"s": 1})
+    idle = Record("mat-000002")  # no reply and no tool call: nothing to tell the sides apart
+    pop = PopulationContext(0, [r.cid for r in (heard, unheard, idle)], None, "", tmp_path, bench)
+    pop.state["records"] = {r.cid: r for r in (heard, unheard, idle)}
+    rows = {r["agent_id"]: r for r in Screening(bench).rows(pop)}
+    assert rows["mat-000000"]["wrong_key_calls"] == 1
+    assert rows["mat-000000"]["thinking_tokens"] == 0 and rows["mat-000000"]["think_calls"] == []
+    assert rows["mat-000001"]["wrong_key_calls"] is None
+    assert rows["mat-000001"]["thinking_tokens"] is None
+    assert rows["mat-000001"]["think_calls"] is None
+    assert rows["mat-000002"]["wrong_key_calls"] == 0 and rows["mat-000002"]["thinking_tokens"] == 0
+
+
+# --- end to end, on AUTONMI's remote side ------------------------------------------------------
+
+
+def _remote_side() -> bool:
+    if not _installed(
+        "autonmi.remote",
+        "rhapsody.backends.agents",
+        "rhapsody.testing.echo_agent",
+        "flowgentic.remote",
+    ):
+        return False
+    import flowgentic.remote
+
+    return hasattr(flowgentic.remote, "ToolBridge")
+
+
+needs_remote_side = pytest.mark.skipif(
+    not _installed("autonmi.campaign", "flowgentic.telemetry") or not _remote_side(),
+    reason="needs AUTONMI's remote-side agents, RHAPSODY's agent contract and Flowgentic's tool "
+    "bridge, which no release has yet (AUTONMI's requirements-remote.txt installs them)",
+)
+
+
+def run_remote(monkeypatch, tmp_path, engine: str, **knobs):
+    """The screening as a campaign in this process, its populations remote-side on `engine`, a
+    factory in `screening_engine`. Returns the campaign, checked, and the engine module."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+    monkeypatch.syspath_prepend(str(HERE))
+    import screening_engine
+    from autonmi import Campaign, CampaignConfig
+    from autonmi.population import PopulationConfig
+    from autonmi.remote import RemoteAgents
+    from radical.asyncflow import WorkflowEngine
+    from rhapsody.backends import ConcurrentExecutionBackend
+    from screening.agent import Screening
+    from screening.benchmark import Benchmark
+
+    bench = Benchmark(**{"agents": 6, "sim_median_s": 0.01, "sim_burn": False, **knobs})
+    monkeypatch.setattr(screening_engine, "BENCH", bench)
+    screening_engine.ENGINES.clear()
+
+    async def main():
+        backend = await ConcurrentExecutionBackend(ThreadPoolExecutor(2))
+        flow = await WorkflowEngine.create(backend=backend, work_dir=str(tmp_path))
+        remote = RemoteAgents(engine=f"screening_engine:{engine}")
+        config = CampaignConfig(
+            run_dir=str(tmp_path / "run"),
+            populations=2,
+            mcp_servers=1,
+            toolservices=1,
+            telemetry=None,  # this process may already have OpenTelemetry
+            cancel_grace_s=10,
+            population=PopulationConfig(workers=2, stagger_interval_s=0.0, remote=remote),
+        )
+        campaign = Campaign(flow, Screening(bench), config)
+        try:
+            await campaign.start_services()
+            try:
+                await campaign.run()
+                campaign.check()
+            finally:
+                await campaign.stop_services()
+                await campaign.close()
+        finally:
+            await flow.shutdown()
+        return campaign
+
+    return asyncio.run(main()), screening_engine
+
+
+@needs_remote_side
+@pytest.mark.parametrize("lookups", [0, 1], ids=["no-lookups", "mcp-lookups"])
+def test_the_screening_passes_its_checks_on_the_remote_side(monkeypatch, tmp_path, lookups):
+    """Agents that follow the workflow, on an engine that calls their tools over the tool bridge:
+    every check passes, and the check of the calls reads AUTONMI's remote-side fields."""
+    campaign, engines = run_remote(monkeypatch, tmp_path, "screening_engine", lookup_calls=lookups)
+    checks = {c.name: c for c in campaign.checks}
+    assert all(c.ok for c in checks.values()), {n: c.detail for n, c in checks.items() if not c.ok}
+    detail = checks["model_calls_as_scripted"].detail
+    assert detail["side"] == "remote" and detail["model_calls"] == detail["scripted"] > 0
+    assert detail["usage_partial"] == detail["turns_failed"] == 0 and detail["turns"] == 6
+    assert "thinking_budget_reaches_the_model" not in checks
+    (engine,) = engines.ENGINES
+    rows = campaign.rows()
+    for r in rows:
+        assert r["status"] == "done" and r["finished"] and r["turns"] == 1
+        assert r["model_calls"] == len(engine.steps[r["agent_id"]])  # one call per step
+        assert r["wrong_key_calls"] is None  # the listener heard none of its replies
+    assert detail["model_calls"] == sum(len(s) for s in engine.steps.values())
+
+
+@needs_remote_side
+def test_partial_usage_fails_the_check_of_the_calls_on_the_remote_side(monkeypatch, tmp_path):
+    """An engine that reports one agent's usage as partial: its calls cannot be counted, and the
+    check of the calls fails, as AUTONMI's own check of the usage does."""
+    campaign, _ = run_remote(monkeypatch, tmp_path, "partial_engine", lookup_calls=0)
+    checks = {c.name: c for c in campaign.checks}
+    calls = checks["model_calls_as_scripted"]
+    assert not calls.ok and calls.detail["usage_partial"] == 1
+    assert calls.detail["examples"] == {"usage missing or partial": ["mat-000001"]}
+    assert calls.detail["model_calls"] == calls.detail["scripted"]  # the sum alone would pass
+    assert not checks["remote_usage_complete"].ok
+    assert checks["every_agent_finishes_and_verifies"].ok
+
+
+@needs_remote_side
+@pytest.mark.parametrize("apart", [False, True], ids=["one-reply", "two-replies"])
+def test_wrong_keys_stay_within_the_check_s_range_however_replies_carry_them(
+    monkeypatch, tmp_path, apart
+):
+    """Every third agent passes `analyze` two wrong keys: in one reply, one model call more than
+    the script's; in two replies, two more. The listener, which could tell them apart, hears
+    nothing on the remote side, and both lie within the one to two the check allows."""
+    engine = "miscopy_apart_engine" if apart else "miscopy_engine"
+    campaign, engines = run_remote(monkeypatch, tmp_path, engine, lookup_calls=0)
+    checks = {c.name: c for c in campaign.checks}
+    assert all(c.ok for c in checks.values()), {n: c.detail for n, c in checks.items() if not c.ok}
+    detail = checks["model_calls_as_scripted"].detail
+    assert detail["agents_with_wrong_keys"] == 2 and detail["wrong_keys"] == 4
+    assert detail["scripted_most"] == detail["scripted"] + 2
+    assert detail["model_calls"] == detail["scripted"] + (2 if apart else 0)
+    (made,) = engines.ENGINES
+    assert max(made.steps["mat-000000"]) == (1 if apart else 2)  # tool calls in one reply
+    rows = {r["agent_id"]: r for r in campaign.rows()}
+    assert (
+        len(rows["mat-000000"]["wrong_keys"]) == 2 and rows["mat-000000"]["wrong_key_calls"] is None
+    )

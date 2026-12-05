@@ -26,9 +26,10 @@ So this example uses `MiniApp` for runs of many engines and components.
 | `screening/mcp_server.py` | The reference-data MCP server, one tool, `lookup_reference` |
 | `screening/stub.py` | A model for runs without GPUs: it plays the workflow, so a run's per-agent results are known |
 | `screening/agent.py` | The agent definition the AUTONMI framework runs |
+| `screening/calls.py` | The check of the model calls, on the local side and the remote |
 | `jobs/` | The scale ladder: the campaign at 1,000 to 300,000 agents, as a chain of Slurm jobs ([jobs/README.md](jobs/README.md)) |
 
-The physics, the prompts, the benchmark and the verification need nothing outside the package.
+The physics, the prompts, the benchmark, the verification and the check of the model calls need nothing outside the package.
 
 ## What it needs
 
@@ -216,6 +217,43 @@ The run's checks:
 - each population's tasks equal its agents' simulations;
 - the fleet's calls equal the rows';
 - with `--model openai`, the tokens equal the servers' own counters.
+
+On the remote side the check of the model calls reads AUTONMI's turn counts, and the run compares no fleet's calls or servers' tokens: see the next section.
+
+## On the remote side
+
+AUTONMI's remote-side agents (`PopulationConfig.remote`, experimental) run each agent on an engine, such as Dragon's agents, which holds its conversation and makes its model calls. The screening's tools reach the engine over AUTONMI's tool bridge. No AUTONMI release has them yet: they need AUTONMI with [radical-collaboration/autonmi#59](https://github.com/radical-collaboration/autonmi/pull/59) (remote-side agents) and [#60](https://github.com/radical-collaboration/autonmi/pull/60) (tools, which the screening's agents use), and [#61](https://github.com/radical-collaboration/autonmi/pull/61) for Dragon's engine. Release 0.1.1, which this example pins, runs only the local side, as before.
+
+No fleet makes the model calls there, so the screening's listener on the fleet (`on_call`) hears none, and the thinking budget (`model_kwargs`) does not reach the model. The check of the model calls (`model_calls_as_scripted`, in `screening/calls.py`) reads what AUTONMI adds to each remote-side agent's row instead:
+
+| Field | What the check does with it |
+|---|---|
+| `model_calls` | the engine's model calls, summed over the agent's turns: compared with the script's, as on the local side |
+| `turns_failed` | must be 0 in every row: a failed turn's calls are not the script's |
+| `usage_partial` | must be 0 in every row: a turn whose usage is missing or partial leaves calls uncounted |
+| `turns`, `prompt_tokens`, `output_tokens`, `cached_prompt_tokens`, `session_ended`, `pipeline` | summed or counted in the check's detail |
+
+A row without one of these fails the check, which names the field. The other differences:
+
+- **Which side.** The check reads the remote side when the rows carry AUTONMI's remote-side fields, which AUTONMI adds exactly when the population config sets `remote`. No flag is needed. `Screening(..., remote=True)` or `remote=False` sets the side whatever the rows carry.
+- **Wrong keys.** Nothing on the remote side says which reply carried a wrong key, and an engine's reply may carry several tool calls. So an agent with k wrong keys may make 1 to k calls more than the script; with no wrong keys the check is exact.
+- **Thinking.** The engine reports no thinking tokens. A remote-side run that asks for a thinking budget (`--think-budget`) fails `thinking_budget_reaches_the_model`, as the budget never reaches the model.
+- **The rows.** Where the listener heard none of an agent's replies but the agent called tools, its row has None for what only the listener counts: `wrong_key_calls`, `thinking_tokens` and `think_calls`. On the local side the rows are as before.
+
+`miniapp_screening.py` has no remote-side options yet. A script runs the screening remote-side by giving the campaign a population config with `remote`, as in AUTONMI's `docs/concepts/remote-agents.md`:
+
+```python
+from autonmi.remote import Pipeline, RemoteAgents
+
+remote = RemoteAgents(
+    engine="dragon",
+    pipelines=(Pipeline("qwen", {"model_name": "Qwen/Qwen3-8B"}, {"num_gpus": 1}),),
+    pipeline="qwen",
+)
+campaign = Campaign(flow, Screening(bench), CampaignConfig(..., population=PopulationConfig(remote=remote)))
+```
+
+The tests run the screening remote-side on an engine that plays the stub model over the tool bridge (`tests/integration/screening_engine.py`). They need AUTONMI's remote side, installed with AUTONMI's `requirements-remote.txt`; without it they skip.
 
 The script exits 0 when every check passes and the telemetry is complete. Its last line is the command that verifies the run again from its files: `python -m wfMiniAPI.verify RUN`, where `RUN` is the run directory. It exits 0, 3 (incomplete telemetry) or 4 (a check failed) as the run did, and 5 when it finds no run there.
 
