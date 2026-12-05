@@ -566,6 +566,38 @@ def test_a_nudge_is_a_second_turn_and_one_call_more_on_the_remote_side(monkeypat
     assert checks["model_calls_as_scripted"].detail["nudges"] == 2
 
 
+@needs_remote_side
+@pytest.mark.parametrize("engine", ["screening_engine", "forgetful_engine"])
+def test_with_the_receipt_each_answer_quotes_its_report_s_in_the_calls_of_the_script(
+    monkeypatch, tmp_path, engine
+):
+    """With `report_receipt`, an engine's agents answer with the receipt their `report` returned,
+    as the prompt asks, and the calls are the script's: `report`, then the answer. An agent nudged
+    to report quotes the receipt in the turn the nudge starts."""
+    campaign, engines = run_remote(
+        monkeypatch, tmp_path, engine, lookup_calls=0, report_receipt=True
+    )
+    checks = {c.name: c for c in campaign.checks}
+    assert all(c.ok for c in checks.values()), {n: c.detail for n, c in checks.items() if not c.ok}
+    from screening import physics
+    from screening.prompts import LAST_STEP_RECEIPT, REPORT_DOC_RECEIPT, REPORT_TOOL_RECEIPT
+
+    bench = engines.bench()
+    (made,) = engines.ENGINES
+    assert len(made.roles) == len(made.tools) == bench.agents
+    for role in made.roles.values():  # the prompt that reaches the engine asks for the receipt
+        assert REPORT_TOOL_RECEIPT in role and role.endswith(LAST_STEP_RECEIPT)
+    assert all(t["report"] == REPORT_DOC_RECEIPT for t in made.tools.values())
+    for r in campaign.rows():
+        v = r["report"]
+        quoted = physics.receipt(
+            r["agent_id"], v["temperature"], v["doping"], v["score_reported"], bench
+        )
+        assert made.answers[r["agent_id"]][-1] == quoted
+        assert len(made.answers[r["agent_id"]]) == r["turns"] == (2 if r.get("nudges") else 1)
+        assert r["model_calls"] == bench.model_calls_per_agent(len(r["sims"])) + r.get("nudges", 0)
+
+
 # --- the script's --remote ---------------------------------------------------------------------
 
 SCRIPT = EXAMPLE / "miniapp_screening.py"
@@ -645,6 +677,21 @@ def test_remote_builds_autonmi_s_settings_from_a_json_file(tmp_path, monkeypatch
 
 
 @needs_remote_side
+def test_remote_without_the_receipt_warns_and_with_it_does_not(tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(HERE))
+    path = tmp_path / "remote.json"
+    path.write_text(json.dumps(ENGINE))
+    module = script()
+    assert module.benchmark(module.parse(["--remote", str(path)])).report_receipt is False
+    assert "--remote without --report-receipt" in capsys.readouterr().err
+    cfg = module.parse(["--remote", str(path), "--report-receipt"])
+    assert module.benchmark(cfg).report_receipt is True
+    assert "warning" not in capsys.readouterr().err
+    module.parse(["--report-receipt"])  # the local side runs the same prompt, without a warning
+    assert "warning" not in capsys.readouterr().err
+
+
+@needs_remote_side
 @pytest.mark.parametrize(
     "args, says",
     [
@@ -714,7 +761,7 @@ def test_the_script_runs_the_screening_remote_side_and_passes_its_checks(tmp_pat
     run_dir = tmp_path / "run"
     args = [
         "--agents", "12", "--populations", "2", "--workers", "4", "--sim-median", "0.01",
-        "--no-burn", "--stagger-interval", "0.01", "--run-dir", str(run_dir),
+        "--no-burn", "--stagger-interval", "0.01", "--run-dir", str(run_dir), "--report-receipt",
     ]  # fmt: skip
     module = script()
     knobs = dataclasses.asdict(module.benchmark(module.parse(args)))  # the engine plays the same
@@ -737,6 +784,7 @@ def test_the_script_runs_the_screening_remote_side_and_passes_its_checks(tmp_pat
     checks = {c["name"]: c for c in summary["checks"]}
     assert proc.returncode == 0, {n: c["detail"] for n, c in checks.items() if not c["ok"]}
     assert all(c["ok"] for c in checks.values())
+    assert "--remote without --report-receipt" not in proc.stderr
     detail = checks["model_calls_as_scripted"]["detail"]
     assert detail["side"] == "remote" and detail["model_calls"] == detail["scripted"] > 0
     assert detail["turns"] == 12 and detail["usage_partial"] == 0

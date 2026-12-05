@@ -2,7 +2,11 @@
 
 With `bench.plan_calls` N the prompt adds the `note` tool and N notes at each decision point: a plan
 before the first simulation, a reflection after each analysis. Without it the prompt is the one
-before that knob, word for word."""
+before that knob, word for word.
+
+With `bench.report_receipt` the `report` tool's line says it returns a receipt, and the last step
+asks the agent to reply with that receipt instead of the word DONE (`last_step`). Without it, the
+prompt is the one before that knob, word for word."""
 
 from .benchmark import Benchmark
 from .physics import D_RANGE, T_RANGE, Candidate, reference
@@ -16,10 +20,11 @@ Tools:
 - simulate(temperature, doping): runs a simulation and returns a result_key.
 - analyze(result_key): scores a simulation's result, says whether the score has converged, and \
 suggests the next conditions.
-- report(temperature, doping, score): records your final answer.{note_tool}
+{report_tool}{note_tool}
 
 Follow these steps exactly, calling one tool at a time:
 {steps}"""
+REPORT_TOOL = "- report(temperature, doping, score): records your final answer."
 NOTE_TOOL = """
 - note(text): records a note in your notebook: your plan, or your reflection on a result."""
 
@@ -31,6 +36,7 @@ STEPS = [
     "doping and score of the best analysis so far.",
     "After report returns, reply with the single word DONE.",
 ]
+LAST_STEP = STEPS[-1]  # `system_prompt` sets each list's last step from `last_step`
 START = {
     0: ["Call simulate with the starting conditions given in the task."],
     1: [
@@ -66,6 +72,20 @@ STEPS_NOTES = [
     "with the temperature, doping and score of the best analysis so far.",
     "After report returns, reply with the single word DONE.",
 ]
+assert STEPS_NOTES[-1] == LAST_STEP  # the same last step, set by `last_step`
+
+# With the report's receipt (`bench.report_receipt`): the answer quotes what report returns
+REPORT_TOOL_RECEIPT = (
+    "- report(temperature, doping, score): records your final answer and returns its receipt."
+)
+LAST_STEP_RECEIPT = "After report returns, reply with the receipt it returned, and nothing else."
+REPORT_DOC_RECEIPT = (  # the `report` tool's own description, which the model also reads
+    "Report the final answer: the best synthesis temperature, dopant fraction and score found. "
+    "Returns a receipt, which your final reply gives."
+)
+# `note`'s hint once the report is saved, without and with the receipt
+REPORTED = "Your report is saved. Reply with the single word DONE."
+REPORTED_RECEIPT = "Your report is saved. Reply with its receipt, {receipt}, and nothing else."
 
 NUDGE = "You have not called report yet. Call report now with the temperature, doping and score of your best analysis."
 
@@ -74,9 +94,14 @@ def times(n: int) -> str:
     return "once" if n == 1 else ("twice" if n == 2 else f"{n} times") + ", one call at a time,"
 
 
+def last_step(bench: Benchmark) -> str:
+    """The workflow's last step: reply with the word DONE, or with the report's receipt."""
+    return LAST_STEP_RECEIPT if bench.report_receipt else LAST_STEP
+
+
 def system_prompt(bench: Benchmark) -> str:
-    """The workflow's steps, for `bench.lookup_calls` MCP look-ups, and
-    `bench.plan_calls` notes per decision point."""
+    """The workflow's steps, for `bench.lookup_calls` MCP look-ups, `bench.plan_calls` notes per
+    decision point, and the final answer `bench.report_receipt` asks for."""
     n = bench.lookup_calls
     start = START.get(n) or [s.format(n=n) for s in START_MANY]
     steps, note_tool = STEPS, ""
@@ -86,6 +111,7 @@ def system_prompt(bench: Benchmark) -> str:
             [s.replace("{times}", times(bench.plan_calls)) for s in STEPS_NOTES],
             NOTE_TOOL,
         )
+    steps = steps[:-1] + [last_step(bench)]
     steps = "\n".join(
         f"{i}. {s.format(max_sims=bench.max_sims)}" for i, s in enumerate(start + steps, 1)
     )
@@ -95,6 +121,7 @@ def system_prompt(bench: Benchmark) -> str:
         d_lo=D_RANGE[0],
         d_hi=D_RANGE[1],
         steps=steps,
+        report_tool=REPORT_TOOL_RECEIPT if bench.report_receipt else REPORT_TOOL,
         note_tool=note_tool,
     )
 

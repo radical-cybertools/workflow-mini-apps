@@ -23,6 +23,22 @@
   instead), `--model` and `--think-budget`, and reads the remote side whatever the rows carry.
   It checks the file with AUTONMI's own check of what the engine needs as it parses its flags,
   so a wrong file fails before anything starts.
+- **agentic-screening's `--report-receipt`** (the knob `report_receipt`, off by default):
+  `report` also returns a receipt, seeded by the run's seed, the agent and the values reported,
+  and the prompt's last step asks the agent to reply with it instead of the word DONE. Dragon's
+  agent loop gives the final answer as soon as the model has the data the answer needs, and an
+  answer of DONE needs nothing from `report`: on Dragon's agents with Qwen3-8B, no agent called
+  `report` in its first turn. With the receipt, the answer needs what only `report` returns. The
+  model calls per agent are the same, `report` then the answer, and no check reads the answer.
+  Off, the prompt is the one earlier results used, word for word. The flag works on both sides,
+  so a local run can use the same prompt; `--remote` without it warns.
+
+### Known issues
+
+- **On Dragon's agents (Dragon 0.15), a tool request cut off before its last closing brace fails
+  its agent's turn.** Dragon's agent loop repairs a cut-off final answer, not a cut-off tool
+  request (one agent of 64 in one run). agentic-screening's checks stay strict: the check of the
+  model calls fails and names the agent.
 
 ## 0.3.1 (2026-12-01)
 

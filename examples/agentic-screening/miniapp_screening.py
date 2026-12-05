@@ -24,7 +24,8 @@ check of the model calls reads AUTONMI's turn counts (`screening/calls.py`). FIL
 of `autonmi.remote.RemoteAgents`' fields; for Dragon's engine, run the script with the runtime
 `local` under Dragon's launcher, the Hugging Face token in `HF_TOKEN`:
 
-    dragon -s examples/agentic-screening/miniapp_screening.py --agents 16 --remote remote.json
+    dragon -s examples/agentic-screening/miniapp_screening.py --agents 16 --remote remote.json \
+        --report-receipt
 
     {"engine": "dragon", "pipeline": "qwen", "batch": {"num_nodes": 1}, "turn_timeout_s": 600,
      "pipelines": [{"name": "qwen", "hardware": {"num_gpus": 1},
@@ -32,6 +33,9 @@ of `autonmi.remote.RemoteAgents`' fields; for Dragon's engine, run the script wi
 
 The engine makes the model calls, so the fleet's and the stub's knobs (`--stub-*`, `--cap-*`,
 `--reply-reserve`) do nothing there, and no agent suspends: a turn in an engine runs to its end.
+Give `--report-receipt` there: Dragon's agents answer as soon as they have the data an answer needs,
+and without a receipt to quote they answer without calling `report`. Give it to a local run you
+compare with too, so that both run the same prompt; `--remote` without it warns.
 
 With `--model openai` the fleet calls a model job's vLLM servers (temperature 0, 512 tokens,
 thinking off), and the mini-app samples the servers' own counters over the campaign, so the run's
@@ -193,6 +197,12 @@ def parse(argv=None) -> argparse.Namespace:
         help="long tool results: about K tokens of padding in each lookup's and each analysis's result",
     )  # fmt: skip
     g.add_argument(
+        "--report-receipt", action="store_true", default=d.report_receipt,
+        help="report returns a receipt that the agent's final answer must quote, in place of the "
+        "word DONE, so that an agent loop that answers once it has its data (Dragon's agents) "
+        "calls report; the same prompt on both sides (off: the prompt before this flag)",
+    )  # fmt: skip
+    g.add_argument(
         "--suspend-fraction", type=float, default=d.suspend_fraction,
         help="the share of simulations an agent suspends (saves its state and leaves memory) before",
     )  # fmt: skip
@@ -341,6 +351,15 @@ def parse(argv=None) -> argparse.Namespace:
                 f"{cfg.populations} populations (--populations): give one name, or one per "
                 "population"
             )
+        if not cfg.report_receipt:
+            print(
+                "[screening] warning: --remote without --report-receipt: an agent loop that "
+                "answers once it has its data, as Dragon's agents do, can answer without calling "
+                "report, whose result an answer of DONE does not need. Give --report-receipt, and "
+                "give it to a local run you compare with too, so that both run the same prompt",
+                file=sys.stderr,
+                flush=True,
+            )
     return cfg
 
 
@@ -399,6 +418,7 @@ def benchmark(cfg: argparse.Namespace) -> Benchmark:
         think_gain_on=cfg.think_gain_on,
         plan_calls=cfg.plan_calls,
         tool_result_tokens=cfg.tool_result_tokens,
+        report_receipt=cfg.report_receipt,
     )
 
 

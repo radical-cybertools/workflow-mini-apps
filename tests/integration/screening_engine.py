@@ -54,7 +54,10 @@ class ScreeningEngine(EchoAgentBackend):
     partial. `miscopy` names agents that pass `analyze` two wrong keys the first time they analyze,
     in one reply, or with `apart` in two replies one after the other, then the key they are given
     back. `forget` names agents that end their first turn without calling `report`, so that the
-    screening nudges them, and report in the turn the nudge starts.
+    screening nudges them, and report in the turn the nudge starts. An agent's final answer is the
+    stub's (`ScreeningStub.answer`): with `report_receipt`, the receipt of its last report, and
+    otherwise, or before any report, the word DONE. The engine keeps each agent's role (the system
+    prompt AUTONMI sends) and the descriptions of the tools the tool bridge lists to it.
     """
 
     def __init__(
@@ -72,9 +75,13 @@ class ScreeningEngine(EchoAgentBackend):
         self.miscopy = set(miscopy)
         self.forget = set(forget)
         self.steps: dict[str, list[int]] = {}  # agent -> each reply's tool calls, in order
+        self.answers: dict[str, list[str]] = {}  # agent -> each turn's final answer, in order
+        self.roles: dict[str, str] = {}  # agent -> its role, the system prompt AUTONMI sends
+        self.tools: dict[str, dict[str, str]] = {}  # agent -> tool name -> its description
 
     async def start_agents(self, specs):
         specs = list(specs)
+        self.roles.update({s.agent_id: s.role for s in specs})  # called once per batch
         servers = {s.agent_id: list(s.mcp_servers) for s in specs}
         bare = [dataclasses.replace(s, mcp_servers=[]) for s in specs]
         failures = await super().start_agents(bare)
@@ -152,11 +159,16 @@ class ScreeningEngine(EchoAgentBackend):
             httpx2.AsyncClient(headers=headers, timeout=timeout) as http,
             Client(streamable_http_client(server.url, http_client=http)) as client,
         ):
+            if agent_id not in self.tools:  # what the tool bridge tells the model of each tool
+                listed = await client.list_tools()
+                self.tools[agent_id] = {t.name: t.description or "" for t in listed.tools}
             for step in range(1, agent.spec.max_tool_call_iterations + 1):
                 calls = self._calls(agent_id, agent.history + new)
                 self.steps.setdefault(agent_id, []).append(len(calls))
                 if not calls:
-                    new.append({"role": "assistant", "content": "DONE"})
+                    answer = self.stub.answer(agent.history + new)
+                    self.answers.setdefault(agent_id, []).append(answer)
+                    new.append({"role": "assistant", "content": answer})
                     return new, step
                 n = len(agent.history) + len(new)
                 ids = [f"call-{n}-{k}" for k in range(len(calls))]

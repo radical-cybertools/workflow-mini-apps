@@ -24,6 +24,10 @@ that passes `analyze` a key `simulate` did not return gets the keys it may use a
 nudge, and each reply with one or more wrong keys, is one model call more than the script's, and
 the check of the calls counts both.
 
+With `report_receipt`, `report` returns a receipt (`physics.receipt`) and the prompt asks the agent
+to reply with it, so an agent loop that answers once it has the data its answer needs (Dragon's
+agents) calls `report` first. The model calls are the same: `report`, then the final answer.
+
 On the remote side (AUTONMI's remote-side agents, `PopulationConfig.remote`), an engine makes the
 model calls: the fleet's listener (`on_call`) and the thinking budget (`model_kwargs`) do not reach
 it. A row whose agent called tools that the listener never heard has None for what only the
@@ -47,7 +51,14 @@ from pydantic import BaseModel, Field
 
 from . import calls, physics
 from .benchmark import Benchmark
-from .prompts import NUDGE, system_prompt, task_message
+from .prompts import (
+    NUDGE,
+    REPORT_DOC_RECEIPT,
+    REPORTED,
+    REPORTED_RECEIPT,
+    system_prompt,
+    task_message,
+)
 from .sim import run_simulation
 from .stub import ScreeningStub, decision_call
 from .tools import Budget, SimulateArgs
@@ -285,7 +296,13 @@ class Screening:
             }
             pop.store.put(f"report/{cid}", value)
             rec.report = value
-            return json.dumps({"saved": f"report/{cid}"})
+            out = {"saved": f"report/{cid}"}
+            if bench.report_receipt:  # what the final answer quotes
+                out["receipt"] = physics.receipt(cid, temperature, doping, score, bench)
+            return json.dumps(out)
+
+        if bench.report_receipt:  # the tool's own description says so too
+            report.__doc__ = REPORT_DOC_RECEIPT
 
         async def note(text: str) -> str:
             """Record a note in your notebook: your plan, or your reflection on a result."""
@@ -294,7 +311,16 @@ class Screening:
             rec.note_k += 1
             out = {"saved": f"note {rec.note_k} of {bench.plan_calls}"}
             if rec.report is not None:  # the work is done: a model can add closing notes
-                out["hint"] = "Your report is saved. Reply with the single word DONE."
+                v = rec.report
+                out["hint"] = (
+                    REPORTED_RECEIPT.format(
+                        receipt=physics.receipt(
+                            rec.cid, v["temperature"], v["doping"], v["score_reported"], bench
+                        )
+                    )
+                    if bench.report_receipt
+                    else REPORTED
+                )
             elif rec.note_k > bench.plan_calls:  # at temperature 0 a model can keep noting
                 out["hint"] = (
                     "The notes for this step are written. Go on with the next step: "

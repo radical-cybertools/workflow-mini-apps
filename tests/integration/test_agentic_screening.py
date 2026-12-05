@@ -591,7 +591,7 @@ def test_each_workload_flag_reaches_the_benchmark():
             "--sim-sigma", "0.7", "--sim-range", "1", "4", "--sim-out-elems", "64", "--no-burn",
             "--mcp-latency-ms", "1", "2", "--no-suspend", "--sim-cost-sigma", "0.4",
             "--think-policy", "proportional", "--think-budget-max", "4096", "--think-gain-on",
-            "asked", "--plan-calls", "2", "--tool-result-tokens", "500",
+            "asked", "--plan-calls", "2", "--tool-result-tokens", "500", "--report-receipt",
         ]
     )  # fmt: skip
     b = m.benchmark(cfg)
@@ -604,6 +604,7 @@ def test_each_workload_flag_reaches_the_benchmark():
         4096,
     )
     assert b.think_gain_on == "asked" and (b.plan_calls, b.tool_result_tokens) == (2, 500)
+    assert b.report_receipt is True
     assert m.benchmark(m.parse([])) == m.Benchmark()  # every default is the knob's
 
 
@@ -908,3 +909,218 @@ def test_a_miscopied_result_key_costs_one_model_call_and_the_check_counts_it(
     detail = checks["model_calls_as_scripted"].detail
     assert detail["wrong_key_calls"] == 3 and detail["nudges"] == 0
     assert detail["model_calls"] == detail["scripted"]
+
+
+# --- the report's receipt (`report_receipt`) ---------------------------------------------------
+
+PROMPT_BEFORE_THE_RECEIPT = {
+    "lookups": (
+        {},
+        "You are a materials-screening agent. You optimize the synthesis conditions of one "
+        "candidate material: the temperature in kelvin (300 to 1500) and the dopant fraction (0.0 "
+        "to 0.25). The goal is the highest score for the target property.\n\nTools:\n"
+        "- lookup_reference(material): reference data for the material, with suggested starting "
+        "conditions.\n"
+        "- simulate(temperature, doping): runs a simulation and returns a result_key.\n"
+        "- analyze(result_key): scores a simulation's result, says whether the score has "
+        "converged, and suggests the next conditions.\n"
+        "- report(temperature, doping, score): records your final answer.\n\n"
+        "Follow these steps exactly, calling one tool at a time:\n"
+        "1. Call lookup_reference with the material's name.\n"
+        "2. Call simulate with the reference's synthesis_temperature_k and dopant_fraction.\n"
+        "3. Call analyze with the result_key that simulate returned.\n"
+        "4. If analyze says converged is false, call simulate with the temperature and doping in "
+        'its "next" field, then analyze again. You may run at most 4 simulations in all.\n'
+        "5. When analyze says converged is true, or after 4 simulations, call report with the "
+        "temperature, doping and score of the best analysis so far.\n"
+        "6. After report returns, reply with the single word DONE.",
+    ),
+    "notes": (
+        {"plan_calls": 2, "lookup_calls": 0},
+        "You are a materials-screening agent. You optimize the synthesis conditions of one "
+        "candidate material: the temperature in kelvin (300 to 1500) and the dopant fraction (0.0 "
+        "to 0.25). The goal is the highest score for the target property.\n\nTools:\n"
+        "- lookup_reference(material): reference data for the material, with suggested starting "
+        "conditions.\n"
+        "- simulate(temperature, doping): runs a simulation and returns a result_key.\n"
+        "- analyze(result_key): scores a simulation's result, says whether the score has "
+        "converged, and suggests the next conditions.\n"
+        "- report(temperature, doping, score): records your final answer.\n"
+        "- note(text): records a note in your notebook: your plan, or your reflection on a "
+        "result.\n\n"
+        "Follow these steps exactly, calling one tool at a time:\n"
+        "1. Call note twice, one call at a time, to record your plan: which conditions you will "
+        "simulate first, and why.\n"
+        "2. Call simulate with the starting conditions given in the task.\n"
+        "3. Call analyze with the result_key that simulate returned.\n"
+        "4. After every analysis, the last one too, call note twice, one call at a time, to "
+        "record your reflection on the analysis and your plan for the next step.\n"
+        "5. If the analysis said converged is false, call simulate with the temperature and "
+        'doping in its "next" field, then analyze and note again. You may run at most 4 '
+        "simulations in all.\n"
+        "6. When an analysis says converged is true, or after 4 simulations, write its notes, "
+        "then call report with the temperature, doping and score of the best analysis so far.\n"
+        "7. After report returns, reply with the single word DONE.",
+    ),
+}
+"""The prompt as it was before the receipt, which earlier results used."""
+
+
+@pytest.mark.parametrize("setting", sorted(PROMPT_BEFORE_THE_RECEIPT))
+def test_without_the_receipt_the_prompt_is_the_one_before_it_word_for_word(monkeypatch, setting):
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+    from screening.benchmark import Benchmark
+    from screening.prompts import REPORTED, system_prompt
+
+    knobs, before = PROMPT_BEFORE_THE_RECEIPT[setting]
+    assert Benchmark().report_receipt is False  # off by default
+    assert system_prompt(Benchmark(**knobs)) == before
+    assert REPORTED == "Your report is saved. Reply with the single word DONE."
+
+
+@pytest.mark.parametrize("setting", sorted(PROMPT_BEFORE_THE_RECEIPT))
+def test_with_the_receipt_only_the_report_tool_and_the_last_step_change(monkeypatch, setting):
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+    from screening.benchmark import Benchmark
+    from screening.prompts import (
+        LAST_STEP,
+        LAST_STEP_RECEIPT,
+        REPORT_TOOL,
+        REPORT_TOOL_RECEIPT,
+        system_prompt,
+    )
+
+    knobs, before = PROMPT_BEFORE_THE_RECEIPT[setting]
+    on = system_prompt(Benchmark(report_receipt=True, **knobs))
+    assert REPORT_TOOL_RECEIPT in on and on.endswith(LAST_STEP_RECEIPT)
+    assert "DONE" not in on
+    assert on.replace(REPORT_TOOL_RECEIPT, REPORT_TOOL).replace(LAST_STEP_RECEIPT, LAST_STEP) == (
+        before
+    )
+
+
+def test_a_receipt_is_seeded_by_the_run_the_agent_and_the_values_reported(monkeypatch):
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+    from screening import physics
+    from screening.benchmark import Benchmark
+
+    bench = Benchmark()
+    r = physics.receipt("mat-000001", 800.0, 0.1, 0.9, bench)
+    assert re.fullmatch(r"R-[0-9a-f]{6}", r)
+    assert physics.receipt("mat-000001", 800, 0.1, 0.9, bench) == r  # the same values, as floats
+    others = {
+        physics.receipt("mat-000002", 800.0, 0.1, 0.9, bench),
+        physics.receipt("mat-000001", 801.0, 0.1, 0.9, bench),
+        physics.receipt("mat-000001", 800.0, 0.11, 0.9, bench),
+        physics.receipt("mat-000001", 800.0, 0.1, 0.91, bench),
+        physics.receipt("mat-000001", 800.0, 0.1, 0.9, Benchmark(seed=1)),
+    }
+    assert r not in others and len(others) == 5
+
+
+@needs_framework
+@pytest.mark.parametrize("receipt", [False, True], ids=["done", "receipt"])
+def test_the_stub_answers_with_the_receipt_of_its_last_report(monkeypatch, receipt):
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+    from screening.benchmark import Benchmark
+    from screening.stub import ScreeningStub
+
+    def reported(n: int, result: dict) -> list[dict]:
+        call = {"id": f"call-{n}", "function": {"name": "report", "arguments": "{}"}}
+        return [
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": f"call-{n}", "content": json.dumps(result)},
+        ]
+
+    messages = [
+        {"role": "user", "content": "Candidate material: mat-000001. Start now."},
+        *reported(1, {"saved": "report/mat-000001", "receipt": "R-000001"}),
+        *reported(2, {"saved": "report/mat-000001", "receipt": "R-000002"}),
+    ]
+    stub = ScreeningStub(Benchmark(report_receipt=receipt))
+    assert stub.answer(messages) == ("R-000002" if receipt else "DONE")
+    assert stub.answer(messages[:1]) == "DONE"  # no report: nothing to quote
+
+
+@needs_framework
+@pytest.mark.parametrize("receipt", [False, True], ids=["done", "receipt"])
+def test_agents_answer_with_their_report_s_receipt_in_the_calls_of_the_script(
+    monkeypatch, tmp_path, receipt
+):
+    """With the receipt, `report` returns one, each agent's final answer quotes it, and its model
+    calls are the script's: `report`, then the answer. A note after the report gets a hint that
+    asks for the receipt (or for DONE without it)."""
+    import asyncio
+
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+    from autonmi.population import PopulationConfig, run_population
+    from autonmi.store import forget_store, open_store
+    from screening import physics
+    from screening.agent import Screening
+    from screening.benchmark import Benchmark
+    from screening.prompts import REPORT_DOC_RECEIPT, REPORTED, REPORTED_RECEIPT, system_prompt
+    from screening.stub import CID, ScreeningStub, tool_results
+
+    closing = "mat-000004"  # adds a note after its report: one call off the script
+    answers, results, hints, described, prompts = {}, {}, {}, {}, set()
+
+    def agent_of(messages) -> str:
+        task = next(m for m in messages if m.get("role") == "user")
+        return CID.search(str(task.get("content"))).group(0)
+
+    class Recording(ScreeningStub):
+        def next_call(self, messages):
+            cid = agent_of(messages)
+            done = tool_results(messages)
+            if cid == closing and done and done[-1][0] == "report":
+                return "note", {"text": "closing note"}
+            return super().next_call(messages)
+
+        async def complete(self, messages, tools=None, **kwargs):
+            for t in tools or ():  # OpenAI-format tools, as the model gets them
+                f = t.get("function", t)
+                described[f["name"]] = f.get("description")
+            prompts.add(next(m["content"] for m in messages if m.get("role") == "system"))
+            reply = await super().complete(messages, tools, **kwargs)
+            if not reply.tool_calls:
+                cid = agent_of(messages)
+                answers[cid] = reply.content
+                done = tool_results(list(messages))
+                results[cid] = [d for n, d in done if n == "report"][-1]
+                hints.update({cid: d["hint"] for n, d in done if n == "note" and "hint" in d})
+            return reply
+
+    bench = Benchmark(
+        agents=6, lookup_calls=0, plan_calls=1, sim_median_s=0.01, sim_burn=False,
+        report_receipt=receipt,
+    )  # fmt: skip
+    app = Screening(bench)
+    monkeypatch.setattr(app, "stub", lambda replica: Recording(bench))
+    spec = f"memory:receipt-{receipt}"
+    store = open_store(spec)
+    cfg = PopulationConfig(workers=2, stagger_interval_s=0.0)
+    try:
+        result = asyncio.run(run_population(app, 0, list(app.agents()), tmp_path, cfg, store, spec))
+        checks = {c.name: c for c in app.verify(result.rows, store)}
+    finally:
+        forget_store(spec)
+    rows = {r["agent_id"]: r for r in result.rows}
+    assert set(answers) == set(rows) and all(r["finished"] for r in rows.values())
+    assert prompts == {system_prompt(bench)}
+    off = (
+        "Report the final answer: the best synthesis temperature, dopant fraction and score found."
+    )
+    assert described["report"] == (REPORT_DOC_RECEIPT if receipt else off)
+    for cid, r in rows.items():
+        v = r["report"]
+        quoted = physics.receipt(cid, v["temperature"], v["doping"], v["score_reported"], bench)
+        assert answers[cid] == (quoted if receipt else "DONE")
+        assert results[cid] == (
+            {"saved": f"report/{cid}", "receipt": quoted} if receipt else {"saved": f"report/{cid}"}
+        )
+    v = rows[closing]["report"]
+    quoted = physics.receipt(closing, v["temperature"], v["doping"], v["score_reported"], bench)
+    assert hints == {closing: REPORTED_RECEIPT.format(receipt=quoted) if receipt else REPORTED}
+    calls = checks.pop("model_calls_as_scripted")
+    assert all(c.ok for c in checks.values()), {n: c.detail for n, c in checks.items() if not c.ok}
+    assert calls.detail["model_calls"] == calls.detail["scripted"] + 1  # the closing note

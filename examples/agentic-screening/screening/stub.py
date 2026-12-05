@@ -18,6 +18,9 @@ seeded lognormal per agent and call (median `think_median`, shape `think_sigma`;
 it thinks for the whole budget). It takes `thinking / decode_rate` seconds longer, and reports the
 thinking tokens (`Usage.reasoning_tokens`) within its completion tokens.
 
+Its final answer is the word DONE or, with `bench.report_receipt`, the receipt `report` returned
+(`answer`), as the prompt asks.
+
 `decision_call` says whether a model call decides: the agent's next simulation, or its report.
 """
 
@@ -220,6 +223,15 @@ class ScreeningStub:
             "score": best["score"],
         }
 
+    def answer(self, messages: list[dict]) -> str:
+        """The final answer, once the workflow is done: the word DONE, or with
+        `bench.report_receipt` the receipt of the conversation's last report."""
+        if self.bench.report_receipt:
+            for name, data in reversed(tool_results(messages)):
+                if name == "report" and "receipt" in data:
+                    return str(data["receipt"])
+        return "DONE"
+
     @staticmethod
     def note_text(cid: str, before: tuple[str, dict] | None, k: int) -> str:
         """A plan before the first simulation, or a reflection after an analysis."""
@@ -273,7 +285,7 @@ class ScreeningStub:
         call = self.next_call(list(messages))
         n = sum(1 for m in messages if m.get("role") == "tool")
         if call is None:
-            content, calls = "DONE", ()
+            content, calls = self.answer(list(messages)), ()
         else:
             content, calls = "", (ToolCall(id=f"call-{n}", name=call[0], args=call[1]),)
         prompt_chars = sum(len(str(m.get("content") or "")) for m in messages)
