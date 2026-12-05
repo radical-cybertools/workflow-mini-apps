@@ -16,7 +16,28 @@ their simulations), then ranks the candidates as an ordinary AsyncFlow task.
 
 With `--runtime dragon` the mini-app's engine runs on RHAPSODY's native Dragon backend (2 pool
 workers), and each population is a function task that backend starts as a Dragon process of its
-own. With `--model openai` the fleet calls a model job's vLLM servers (temperature 0, 512 tokens,
+own.
+
+With `--remote FILE` the agents run remote-side (AUTONMI's remote-side agents, experimental, in no
+AUTONMI release yet): an engine, such as Dragon's agents, makes their model calls, and the run's
+check of the model calls reads AUTONMI's turn counts (`screening/calls.py`). FILE is a JSON object
+of `autonmi.remote.RemoteAgents`' fields; for Dragon's engine, run the script with the runtime
+`local` under Dragon's launcher, the Hugging Face token in `HF_TOKEN`:
+
+    dragon -s examples/agentic-screening/miniapp_screening.py --agents 16 --remote remote.json \
+        --report-receipt
+
+    {"engine": "dragon", "pipeline": "qwen", "batch": {"num_nodes": 1}, "turn_timeout_s": 600,
+     "pipelines": [{"name": "qwen", "hardware": {"num_gpus": 1},
+                    "model": {"model_name": "Qwen/Qwen3-8B", "max_tokens": 2048}}]}
+
+The engine makes the model calls, so the fleet's and the stub's knobs (`--stub-*`, `--cap-*`,
+`--reply-reserve`) do nothing there, and no agent suspends: a turn in an engine runs to its end.
+Give `--report-receipt` there: Dragon's agents answer as soon as they have the data an answer needs,
+and without a receipt to quote they answer without calling `report`. Give it to a local run you
+compare with too, so that both run the same prompt; `--remote` without it warns.
+
+With `--model openai` the fleet calls a model job's vLLM servers (temperature 0, 512 tokens,
 thinking off), and the mini-app samples the servers' own counters over the campaign, so the run's
 checks can compare Flowgentic's token counts with the servers'.
 
@@ -89,6 +110,13 @@ def parse(argv=None) -> argparse.Namespace:
         default="local",
         help="threads, or Dragon processes",
     )
+    g.add_argument(
+        "--remote", metavar="FILE", default=None,
+        help="run the agents remote-side, on an engine such as Dragon's agents (AUTONMI's "
+        "remote-side agents, experimental, in no AUTONMI release yet): a JSON object of "
+        "autonmi.remote.RemoteAgents' fields. The engine makes the model calls: the fleet's and "
+        "the stub's knobs do nothing, and no agent suspends",
+    )  # fmt: skip
     g.add_argument(
         "--timeout", type=float, default=None, help="seconds the populations may run, all together"
     )
@@ -167,6 +195,12 @@ def parse(argv=None) -> argparse.Namespace:
     g.add_argument(
         "--tool-result-tokens", type=int, default=d.tool_result_tokens,
         help="long tool results: about K tokens of padding in each lookup's and each analysis's result",
+    )  # fmt: skip
+    g.add_argument(
+        "--report-receipt", action="store_true", default=d.report_receipt,
+        help="report returns a receipt that the agent's final answer must quote, in place of the "
+        "word DONE, so that an agent loop that answers once it has its data (Dragon's agents) "
+        "calls report; the same prompt on both sides (off: the prompt before this flag)",
     )  # fmt: skip
     g.add_argument(
         "--suspend-fraction", type=float, default=d.suspend_fraction,
@@ -292,7 +326,69 @@ def parse(argv=None) -> argparse.Namespace:
         cfg.suspend_fraction = 0.0
     if cfg.admission != "fcfs":
         p.error("--admission cache: cache-first admission is not in this example yet")
+    cfg.remote_agents = None
+    if cfg.remote is not None:
+        if cfg.runtime != "local":
+            p.error(
+                "--remote runs with --runtime local: AUTONMI runs remote-side populations in the "
+                "campaign's process (under `dragon -s` for Dragon's engine)"
+            )
+        if cfg.model != "stub":
+            p.error("--remote: the engine makes the model calls; give no --model")
+        if cfg.think_budget:
+            p.error("--remote: a thinking budget does not reach the engine; give no --think-budget")
+        try:
+            cfg.remote_agents = remote_agents(cfg.remote)
+            from autonmi.remote import require
+
+            require(cfg.remote_agents)  # the engine's pieces, here, before anything starts
+        except (ImportError, AttributeError, OSError, ValueError, TypeError) as exc:
+            p.error(f"--remote {cfg.remote}: {exc}")
+        named = cfg.remote_agents.pipeline
+        if not isinstance(named, str) and len(named) != cfg.populations:
+            p.error(
+                f"--remote {cfg.remote}: pipeline names {len(named)} pipelines for "
+                f"{cfg.populations} populations (--populations): give one name, or one per "
+                "population"
+            )
+        if not cfg.report_receipt:
+            print(
+                "[screening] warning: --remote without --report-receipt: an agent loop that "
+                "answers once it has its data, as Dragon's agents do, can answer without calling "
+                "report, whose result an answer of DONE does not need. Give --report-receipt, and "
+                "give it to a local run you compare with too, so that both run the same prompt",
+                file=sys.stderr,
+                flush=True,
+            )
     return cfg
+
+
+def remote_agents(path: str):
+    """`autonmi.remote.RemoteAgents` from a JSON object of its fields, in the file `path`:
+    `pipelines` a list of `Pipeline`s' fields, and `pipeline` a name, or a list of names, one per
+    population. It needs an AUTONMI with remote-side agents (`autonmi.remote`), which 0.1.1 lacks.
+
+    Raises:
+        ImportError: This AUTONMI has no remote-side agents.
+        OSError: The file cannot be read.
+        ValueError: The file is not a JSON object, or `RemoteAgents` or a `Pipeline` refuses a
+            value.
+        TypeError: A field `RemoteAgents` or `Pipeline` does not have.
+    """
+    try:
+        from autonmi.remote import Pipeline, RemoteAgents
+    except ImportError as exc:
+        raise ImportError(
+            f"needs AUTONMI's remote-side agents (autonmi.remote), which this AUTONMI lacks: {exc}"
+        ) from exc
+    fields = json.loads(Path(path).read_text())
+    if not isinstance(fields, dict):
+        raise ValueError(f"a JSON object of RemoteAgents' fields, not {type(fields).__name__}")
+    if "pipelines" in fields:
+        fields["pipelines"] = tuple(Pipeline(**p) for p in fields["pipelines"])
+    if isinstance(fields.get("pipeline"), list):
+        fields["pipeline"] = tuple(fields["pipeline"])
+    return RemoteAgents(**fields)
 
 
 def benchmark(cfg: argparse.Namespace) -> Benchmark:
@@ -322,6 +418,7 @@ def benchmark(cfg: argparse.Namespace) -> Benchmark:
         think_gain_on=cfg.think_gain_on,
         plan_calls=cfg.plan_calls,
         tool_result_tokens=cfg.tool_result_tokens,
+        report_receipt=cfg.report_receipt,
     )
 
 
@@ -361,6 +458,23 @@ async def run_miniapp(cfg: argparse.Namespace, run_dir: Path) -> int:
     return 0 if ok and report.exit_hint == 0 else 1
 
 
+def definition(cfg: argparse.Namespace, bench: Benchmark) -> Screening:
+    """The agents' definition, from the command line. With `--remote` it reads the remote side
+    whatever the rows carry, so a row without AUTONMI's remote-side fields fails the check of the
+    model calls instead of passing as a local run's."""
+    return Screening(
+        bench,
+        stub_latency_s=cfg.stub_latency,
+        stub_kv_tokens=cfg.stub_kv_tokens,
+        stub_decode_rate=cfg.stub_decode_rate,
+        stub_think_median=cfg.stub_think_median,
+        stub_think_sigma=cfg.stub_think_sigma,
+        max_tokens=cfg.max_tokens,
+        tokenizer=cfg.tokenizer,
+        remote=True if cfg.remote_agents is not None else None,
+    )
+
+
 async def miniapp_workflow(cfg, flow, run_dir: Path, logger, app) -> bool:
     bench = benchmark(cfg)
     model = None
@@ -374,16 +488,7 @@ async def miniapp_workflow(cfg, flow, run_dir: Path, logger, app) -> bool:
         )
     campaign = Campaign(
         flow,
-        Screening(
-            bench,
-            stub_latency_s=cfg.stub_latency,
-            stub_kv_tokens=cfg.stub_kv_tokens,
-            stub_decode_rate=cfg.stub_decode_rate,
-            stub_think_median=cfg.stub_think_median,
-            stub_think_sigma=cfg.stub_think_sigma,
-            max_tokens=cfg.max_tokens,
-            tokenizer=cfg.tokenizer,
-        ),
+        definition(cfg, bench),
         CampaignConfig(
             run_dir=str(run_dir),
             populations=cfg.populations,
@@ -406,6 +511,8 @@ async def miniapp_workflow(cfg, flow, run_dir: Path, logger, app) -> bool:
                 reply_reserve=cfg.reply_reserve,
                 stub_replicas=cfg.stub_replicas,
                 model=model,
+                # AUTONMI 0.1.1's PopulationConfig has no `remote`: given only with --remote
+                **({"remote": cfg.remote_agents} if cfg.remote_agents is not None else {}),
             ),
         ),
         app=app,

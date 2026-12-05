@@ -26,9 +26,10 @@ So this example uses `MiniApp` for runs of many engines and components.
 | `screening/mcp_server.py` | The reference-data MCP server, one tool, `lookup_reference` |
 | `screening/stub.py` | A model for runs without GPUs: it plays the workflow, so a run's per-agent results are known |
 | `screening/agent.py` | The agent definition the AUTONMI framework runs |
+| `screening/calls.py` | The check of the model calls, on the local side and the remote |
 | `jobs/` | The scale ladder: the campaign at 1,000 to 300,000 agents, as a chain of Slurm jobs ([jobs/README.md](jobs/README.md)) |
 
-The physics, the prompts, the benchmark and the verification need nothing outside the package.
+The physics, the prompts, the benchmark, the verification and the check of the model calls need nothing outside the package.
 
 ## What it needs
 
@@ -87,12 +88,12 @@ python -m dragon -s examples/agentic-screening/miniapp_screening.py --runtime dr
 The script puts `screening/` first on `PYTHONPATH`, so that the processes the run starts import it too: the MCP servers and, under Dragon, the populations and their workers.
 
 `--help` lists every knob with its default, in groups:
-- **the campaign:** `--agents`, `--seed`, `--populations`, `--runtime`, `--timeout`;
+- **the campaign:** `--agents`, `--seed`, `--populations`, `--runtime`, `--remote` (the remote side, below), `--timeout`;
 - **what the agents do:**
   - simulation length (`--sim-median`, `--sim-sigma`, `--sim-distribution`, `--sim-range`);
   - the cost spread (`--sim-cost-sigma`), simulations per agent (`--sims-per-agent`, `--max-sims`), burn or sleep (`--no-burn`), a compute kernel (`--sim-kernel`, `--sim-kernel-size`, `--sim-kernel-device`);
   - simulation output (`--sim-out-elems`), reference lookups (`--lookup-calls`), MCP latency (`--mcp-latency-ms`);
-  - planning calls (`--plan-calls`), long tool results (`--tool-result-tokens`), suspension (`--suspend-fraction`, `--no-suspend`);
+  - planning calls (`--plan-calls`), long tool results (`--tool-result-tokens`), the report's receipt (`--report-receipt`), suspension (`--suspend-fraction`, `--no-suspend`);
   - the thinking knobs (`--think-budget`, `--think-policy`, `--think-budget-max`, `--think-gain`, `--think-gain-on`);
 - **the model:** `--model`, the stub's `--stub-latency`, `--stub-replicas`, `--stub-kv-tokens`, `--stub-decode-rate`, `--stub-think-median` and `--stub-think-sigma`, the servers' `--endpoints-file`, `--model-name`, `--max-tokens` and `--tokenizer`;
 - **admission:** the request cap (`--cap`), the token cap (`--cap-tokens`, `--reply-reserve`), `--admission`;
@@ -106,6 +107,11 @@ The script puts `screening/` first on `PYTHONPATH`, so that the processes the ru
 - **With vLLM,** a decision call turns the model's thinking on (Qwen3's `enable_thinking`) and sends `thinking_token_budget`, with room for it in `max_tokens`. The servers need a reasoning parser and a thinking budget enabled. vLLM's chat API doesn't count thinking tokens apart, so they are counted from the reasoning text the parser splits out: with the model's tokenizer when `--tokenizer` gives it, otherwise as the reasoning's share of the reply's characters, times its completion tokens.
 - **The nudge.** A model sometimes answers in text where it should call `report`, more often when its thinking was cut at a small budget. Such an agent is told once to report, as the benchmark's agents are; the row counts its `nudges`, and the check of the model calls counts each nudge as one call more than the script's.
 - **A wrong key.** A model sometimes passes `analyze` a key that `simulate` did not return. It gets back the keys it may use and calls again; the row lists its `wrong_keys`, and the check of the model calls counts each reply that had one (`wrong_key_calls`) as one call more than the script's.
+
+**The report's receipt.** By default the workflow's last step asks the agent to reply with the word DONE once `report` returns. With `--report-receipt`, `report` also returns a receipt, six hex digits seeded by the run's seed, the agent and the values it reported (`{"saved": "report/mat-000003", "receipt": "R-3f9a1c"}`), and the last step asks the agent to reply with that receipt and nothing else. It is meant for agent loops that answer as soon as they have the data their answer needs, as Dragon's agents do. There it worked through the nudge, not in the first turn: on Dragon's agents no agent called `report` in its first turn, and some first answers made up a receipt of their own. After the nudge nearly all agents whose first turn did not fail called `report` and quoted the receipt it returned (see [On the remote side](#on-the-remote-side)).
+- **The calls and the checks are the same:** `report`, then the answer. No row keeps the answer, so no check reads it.
+- **Off, the prompt is the one earlier results used,** word for word.
+- **Give the flag to every run you compare,** local or remote, so that they run the same prompt.
 
 **A compute kernel in each simulation.** By default a simulation spins a CPU core for its drawn duration. With `--sim-kernel`, it runs one of wfMiniAPI's compute kernels instead, over and over for the same duration (at least once):
 - **The kernels:** `matMulSimple2D` (size × size float32 matrices), `axpy`, `axpy_fast` and `generateRandomNumber` (size values).
@@ -220,3 +226,52 @@ The run's checks:
 The script exits 0 when every check passes and the telemetry is complete. Its last line is the command that verifies the run again from its files: `python -m wfMiniAPI.verify RUN`, where `RUN` is the run directory. It exits 0, 3 (incomplete telemetry) or 4 (a check failed) as the run did, and 5 when it finds no run there.
 
 With the stub model, its per-agent results are identical to those of the benchmark's original LangGraph agents, agent for agent.
+
+On the remote side the check of the model calls reads AUTONMI's turn counts, and the run compares no fleet's calls or servers' tokens: see [On the remote side](#on-the-remote-side).
+
+## On the remote side
+
+AUTONMI's remote-side agents (`PopulationConfig.remote`, experimental) run each agent on an engine, such as Dragon's agents, which holds its conversation and makes its model calls. The screening's tools reach the engine over AUTONMI's tool bridge. No AUTONMI release has them yet: they need AUTONMI with [radical-collaboration/autonmi#59](https://github.com/radical-collaboration/autonmi/pull/59) (remote-side agents) and [#60](https://github.com/radical-collaboration/autonmi/pull/60) (tools, which the screening's agents use), and [#61](https://github.com/radical-collaboration/autonmi/pull/61) for Dragon's engine. Release 0.1.1, which this example pins, runs only the local side, as before.
+
+No fleet makes the model calls there, so the screening's listener on the fleet (`on_call`) hears none, and the thinking budget (`model_kwargs`) does not reach the model. The check of the model calls (`model_calls_as_scripted`, in `screening/calls.py`) reads what AUTONMI adds to each remote-side agent's row instead:
+
+| Field | What the check does with it |
+|---|---|
+| `model_calls` | the engine's model calls, summed over the agent's turns: compared with the script's, as on the local side |
+| `turns_failed` | must be 0 in every row: a failed turn's calls are not the script's |
+| `usage_partial` | must be 0 in every row: a turn whose usage is missing or partial leaves calls uncounted |
+| `turns`, `prompt_tokens`, `output_tokens`, `cached_prompt_tokens`, `session_ended`, `pipeline` | summed or counted in the check's detail |
+
+A row without one of these fails the check, which names the field. The other differences:
+
+- **Which side.** The check reads the remote side when the rows carry AUTONMI's remote-side fields, which AUTONMI adds exactly when the population config sets `remote`. No flag is needed. `Screening(..., remote=True)` or `remote=False` sets the side whatever the rows carry.
+- **Each agent.** The check compares each agent's calls with its own script, so one agent's slack cannot hide another's calls off the script. Its detail gives the campaign's totals and names up to ten agents for each reason it fails (`calls off the script`, `a turn failed`, `usage missing or partial`, `fields missing`).
+- **Wrong keys.** Nothing on the remote side says which reply carried a wrong key, and an engine's reply may carry several tool calls. So an agent with k wrong keys may make 1 to k calls more than its script; an agent with none must make exactly its script's calls.
+- **One tool call per reply.** On both sides the check counts a model call for each of the script's tool calls and for each reply with a wrong key, as the stub model makes them. A model that puts two of the script's tool calls in one reply, or a wrong key beside one of them, makes fewer calls than that, and the check fails, naming the agent.
+- **Thinking.** The engine reports no thinking tokens. A remote-side run that asks for a thinking budget (`--think-budget`) fails `thinking_budget_reaches_the_model`, as the budget never reaches the model. `RemoteAgents` passes no chat-template arguments to the engine, so a run cannot turn thinking on or off either. On Dragon's agents this leaves no room for thinking: Dragon's agent loop asks the model for a JSON reply through structured output (a run with Qwen3-8B wrote about 60 tokens a call). That loop also puts its own system prompt before the screening's, so a model may follow the workflow there differently from the local side, for example answering in text instead of calling `report` (the receipt, below). The check then names the agents whose calls leave their script.
+- **The report's receipt.** Give `--report-receipt` on Dragon's agents. Dragon's agent loop asks the model for a JSON reply that is either a tool request or the final answer, and tells it to give the final answer once it has all the data the answer needs. Without the receipt, `report` returns only where it saved the report, which the answer DONE does not need. So once `analyze` converges the model answers in text and skips `report`: in runs of 16 and 64 agents with Qwen3-8B, none of the 80 agents called `report` in its first turn, and 36 did after the nudge (4 of 16 and 32 of 64, as many as verified). The same model on the same GPU, run on the local side, followed the script in all 16 agents. With the receipt, the answer needs what only `report` returns. AUTONMI's toy example passes on Dragon's agents for the same reason: its `report` returns the total that its answer must give. A rerun with the receipt verified 15 of 16 agents (was 4) and 47 of 64 (was 32), 47 of the 49 whose turns did not fail; the local side again verified 16 of 16, with its calls as scripted. But the receipt works through the nudge, not in the first turn. Of the 65 agents with a recorded first turn, none called `report` in it, and 9 answered with a receipt of their own making. After the nudge nearly all called `report` and quoted the receipt it returned. The rerun ran on another GPU (an RTX 6000 Ada, where the first runs had an RTX PRO 6000 Blackwell), so part of the gain may come from the GPU. `--remote` without `--report-receipt` warns.
+- **A tool request cut off (Dragon 0.15).** Dragon's agent loop repairs a final answer whose JSON is cut off before its last closing brace, but not a tool request: such a reply fails its agent's turn. Each such reply ran to the token limit (`max_tokens`, 4,096 in those runs), so it was cut there. What filled the tokens was not recorded; most likely whitespace inside the JSON (not checked). In the first run of 64 agents one agent failed so. In a second run of 64, on another GPU, 15 did, each at its first model call, when all 64 agents start at once. Why the two differ is not known. The checks stay strict: the failed turn counts in `turns_failed`, and the check of the model calls fails and names the agent (`a turn failed`).
+- **The rows.** Where the listener heard none of an agent's replies but the agent called `simulate`, `analyze`, `note` or `report`, its row has None for what only the listener counts: `wrong_key_calls`, `thinking_tokens` and `think_calls`. On the local side the rows are as before.
+
+**Run it.** `--remote FILE` runs the agents remote-side. FILE is a JSON object of AUTONMI's `RemoteAgents` fields (`autonmi.remote`, as in AUTONMI's `docs/concepts/remote-agents.md`): `pipelines` is a list of `Pipeline` fields, and `pipeline` a name, or a list of names, one per population. For Dragon's engine on one node with Qwen3-8B on one GPU:
+
+```json
+{
+  "engine": "dragon",
+  "pipelines": [
+    {"name": "qwen", "model": {"model_name": "Qwen/Qwen3-8B", "max_tokens": 2048}, "hardware": {"num_gpus": 1}}
+  ],
+  "pipeline": "qwen",
+  "batch": {"num_nodes": 1},
+  "turn_timeout_s": 600
+}
+```
+
+```shell
+python -m dragon -s examples/agentic-screening/miniapp_screening.py --agents 16 --remote remote.json \
+    --report-receipt
+```
+
+The runtime stays `local`: AUTONMI runs remote-side populations in the campaign's process, and the Dragon launcher runs the script. A model that needs a Hugging Face token reads it from `HF_TOKEN`, never from the file. The engine makes the model calls, so `--remote` refuses `--model openai`, and `--think-budget`, which would not reach the model; the fleet's and the stub's knobs (`--stub-*`, `--cap-*`, `--reply-reserve`) do nothing, and no agent suspends, as a turn in an engine runs to its end. Without `--report-receipt` it warns (the receipt, above). The script checks the file as it parses its flags, with AUTONMI's own check of what the engine needs (`autonmi.remote.require`), so a wrong field, an engine it cannot load, a missing Dragon or a `pipeline` list whose length is not `--populations` fails before anything starts. With `--remote` the run reads the remote side whatever the rows carry (`Screening(remote=True)`), so a row without AUTONMI's fields fails the check rather than passing as a local run's. Another script runs the screening remote-side by giving the campaign a `PopulationConfig(remote=RemoteAgents(...))`.
+
+The tests run the screening remote-side on an engine that plays the stub model over the tool bridge (`tests/integration/screening_engine.py`). They need AUTONMI's remote side, installed with AUTONMI's `requirements-remote.txt`; without it they skip.

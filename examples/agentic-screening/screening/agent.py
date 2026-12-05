@@ -23,6 +23,17 @@ end of thinking) is told once to report (`prompts.NUDGE`), as the benchmark's ag
 that passes `analyze` a key `simulate` did not return gets the keys it may use and calls again. Each
 nudge, and each reply with one or more wrong keys, is one model call more than the script's, and
 the check of the calls counts both.
+
+With `report_receipt`, `report` returns a receipt (`physics.receipt`) and the prompt asks the agent
+to reply with it, so an agent loop that answers once it has the data its answer needs (Dragon's
+agents) calls `report` first. The model calls are the same: `report`, then the final answer.
+
+On the remote side (AUTONMI's remote-side agents, `PopulationConfig.remote`), an engine makes the
+model calls: the fleet's listener (`on_call`) and the thinking budget (`model_kwargs`) do not reach
+it. A row whose agent called tools that the listener never heard has None for what only the
+listener counts (`wrong_key_calls`, `thinking_tokens`, `think_calls`), and the check of the calls
+reads AUTONMI's remote-side fields instead (`calls`). A run that asks for a thinking budget there
+fails `thinking_budget_reaches_the_model`.
 """
 
 from __future__ import annotations
@@ -38,9 +49,16 @@ from flowgentic.host import current_agent  # the agent an inline tool runs for
 from flowgentic.tools import TaskRecord, mcp_tool, task_tool
 from pydantic import BaseModel, Field
 
-from . import physics
+from . import calls, physics
 from .benchmark import Benchmark
-from .prompts import NUDGE, system_prompt, task_message
+from .prompts import (
+    NUDGE,
+    REPORT_DOC_RECEIPT,
+    REPORTED,
+    REPORTED_RECEIPT,
+    system_prompt,
+    task_message,
+)
 from .sim import run_simulation
 from .stub import ScreeningStub, decision_call
 from .tools import Budget, SimulateArgs
@@ -87,6 +105,15 @@ class Record:
     nudges: int = 0  # times told to report after ending without a report
     kernel_calls: int = 0  # with a simulation kernel: its calls, over the agent's simulations
 
+    def unheard(self) -> bool:
+        """Whether the agent called the screening's own tools (`simulate`, `analyze`, `note` or
+        `report`), but the fleet's listener heard none of its replies: its model calls were an
+        engine's, on the remote side. On the local side the listener hears each reply before its
+        tool calls run, so this is never true there. The MCP servers' lookups do not count: the
+        record does not see them, so an agent that only looked up reads as heard."""
+        called = self.asked or self.analyses or self.notes or self.wrong_keys or self.report
+        return self.replies == 0 and bool(called)
+
 
 class Screening:
     """The agent definition of the screening benchmark."""
@@ -105,7 +132,12 @@ class Screening:
         max_tokens: int = 512,
         thinking_on: dict | None = None,
         tokenizer: str | None = None,
+        remote: bool | None = None,
     ) -> None:
+        """`remote` says which side the check of the model calls reads (`calls`): None, the
+        default, takes it from the rows, which carry AUTONMI's remote-side fields exactly when the
+        population config sets `remote`; True or False sets it, for a run whose rows should be
+        read as that side's whatever they carry."""
         self.knobs = bench
         self.stub_latency_s = stub_latency_s
         self.stub_tool_retries = stub_tool_retries
@@ -118,6 +150,7 @@ class Screening:
         self.tokenizer = (
             tokenizer  # a model directory or its tokenizer.json, to count thinking tokens
         )
+        self.remote = remote
 
     # --- the campaign's agents and services ------------------------------------------------------
 
@@ -263,7 +296,13 @@ class Screening:
             }
             pop.store.put(f"report/{cid}", value)
             rec.report = value
-            return json.dumps({"saved": f"report/{cid}"})
+            out = {"saved": f"report/{cid}"}
+            if bench.report_receipt:  # what the final answer quotes
+                out["receipt"] = physics.receipt(cid, temperature, doping, score, bench)
+            return json.dumps(out)
+
+        if bench.report_receipt:  # the tool's own description says so too
+            report.__doc__ = REPORT_DOC_RECEIPT
 
         async def note(text: str) -> str:
             """Record a note in your notebook: your plan, or your reflection on a result."""
@@ -272,7 +311,16 @@ class Screening:
             rec.note_k += 1
             out = {"saved": f"note {rec.note_k} of {bench.plan_calls}"}
             if rec.report is not None:  # the work is done: a model can add closing notes
-                out["hint"] = "Your report is saved. Reply with the single word DONE."
+                v = rec.report
+                out["hint"] = (
+                    REPORTED_RECEIPT.format(
+                        receipt=physics.receipt(
+                            rec.cid, v["temperature"], v["doping"], v["score_reported"], bench
+                        )
+                    )
+                    if bench.report_receipt
+                    else REPORTED
+                )
             elif rec.note_k > bench.plan_calls:  # at temperature 0 a model can keep noting
                 out["hint"] = (
                     "The notes for this step are written. Go on with the next step: "
@@ -366,7 +414,8 @@ class Screening:
                 "analyses": rec.analyses,
                 "store_misses": rec.store_misses,
                 "wrong_keys": rec.wrong_keys,
-                "wrong_key_calls": len(rec.wrong_key_replies),
+                # None on the remote side: no listener heard which reply carried a wrong key
+                "wrong_key_calls": None if unheard else len(rec.wrong_key_replies),
                 "report": rec.report,
                 "finished": rec.report is not None,
                 "population": pop.index,
@@ -376,8 +425,8 @@ class Screening:
                 **(
                     {
                         "think_budget": physics.think_budget(physics.index_of(rec.cid), bench),
-                        "thinking_tokens": rec.thinking_tokens,
-                        "think_calls": rec.think_calls,
+                        "thinking_tokens": None if unheard else rec.thinking_tokens,
+                        "think_calls": None if unheard else rec.think_calls,
                         "cost_scale": round(
                             physics.cost_scale(physics.index_of(rec.cid), bench), 4
                         ),
@@ -387,6 +436,7 @@ class Screening:
                 ),
             }
             for rec in pop.state["records"].values()
+            for unheard in (rec.unheard(),)
         ]
 
     def verify(self, rows: list[dict], store) -> list[Check]:
@@ -396,23 +446,27 @@ class Screening:
                 row["error"] = row["status"]
         v = verify(bench, read_reports(store, bench.agents), rows)
         seconds = overruns(rows)
-        calls = sum(r.get("model_calls", 0) for r in rows)
-        nudges = sum(r.get("nudges", 0) for r in rows)
-        wrong_key_calls = sum(r.get("wrong_key_calls", 0) for r in rows)
-        scripted = sum(bench.model_calls_per_agent(len(r["sims"])) for r in rows)
-        scripted += nudges + wrong_key_calls
+        remote = calls.remote_rows(rows) if self.remote is None else self.remote
+        calls_ok, calls_detail = calls.model_calls(
+            bench, rows, side="remote" if remote else "local"
+        )
+        thinking = []
+        if remote and bench.think_budget:  # the budget rides on model_kwargs, which no engine gets
+            thinking.append(
+                Check(
+                    "thinking_budget_reaches_the_model",
+                    False,
+                    {
+                        "think_budget": bench.think_budget,
+                        "why": "on the remote side the engine makes the model calls, and the "
+                        "screening's thinking budget (model_kwargs) does not reach it",
+                    },
+                )
+            )
         return [
             Check("every_agent_finishes_and_verifies", v["verified"] == bench.agents, v),
-            Check(
-                "model_calls_as_scripted",
-                calls == scripted,
-                {
-                    "model_calls": calls,
-                    "scripted": scripted,
-                    "nudges": nudges,
-                    "wrong_key_calls": wrong_key_calls,
-                },
-            ),
+            Check("model_calls_as_scripted", calls_ok, calls_detail),
+            *thinking,
             Check(
                 "tensors_to_store_and_back",
                 all(r["analyses"] >= 1 for r in rows if r["sims"])
