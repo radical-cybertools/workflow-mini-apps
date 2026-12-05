@@ -95,9 +95,11 @@ class Record:
     kernel_calls: int = 0  # with a simulation kernel: its calls, over the agent's simulations
 
     def unheard(self) -> bool:
-        """Whether the agent called tools, but the fleet's listener heard none of its replies: its
-        model calls were an engine's, on the remote side. On the local side the listener hears each
-        reply before its tool calls run, so this is never true there."""
+        """Whether the agent called the screening's own tools (`simulate`, `analyze`, `note` or
+        `report`), but the fleet's listener heard none of its replies: its model calls were an
+        engine's, on the remote side. On the local side the listener hears each reply before its
+        tool calls run, so this is never true there. The MCP servers' lookups do not count: the
+        record does not see them, so an agent that only looked up reads as heard."""
         called = self.asked or self.analyses or self.notes or self.wrong_keys or self.report
         return self.replies == 0 and bool(called)
 

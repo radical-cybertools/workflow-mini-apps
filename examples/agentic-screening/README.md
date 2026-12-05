@@ -218,7 +218,11 @@ The run's checks:
 - the fleet's calls equal the rows';
 - with `--model openai`, the tokens equal the servers' own counters.
 
-On the remote side the check of the model calls reads AUTONMI's turn counts, and the run compares no fleet's calls or servers' tokens: see the next section.
+The script exits 0 when every check passes and the telemetry is complete. Its last line is the command that verifies the run again from its files: `python -m wfMiniAPI.verify RUN`, where `RUN` is the run directory. It exits 0, 3 (incomplete telemetry) or 4 (a check failed) as the run did, and 5 when it finds no run there.
+
+With the stub model, its per-agent results are identical to those of the benchmark's original LangGraph agents, agent for agent.
+
+On the remote side the check of the model calls reads AUTONMI's turn counts, and the run compares no fleet's calls or servers' tokens: see [On the remote side](#on-the-remote-side).
 
 ## On the remote side
 
@@ -236,9 +240,11 @@ No fleet makes the model calls there, so the screening's listener on the fleet (
 A row without one of these fails the check, which names the field. The other differences:
 
 - **Which side.** The check reads the remote side when the rows carry AUTONMI's remote-side fields, which AUTONMI adds exactly when the population config sets `remote`. No flag is needed. `Screening(..., remote=True)` or `remote=False` sets the side whatever the rows carry.
-- **Wrong keys.** Nothing on the remote side says which reply carried a wrong key, and an engine's reply may carry several tool calls. So an agent with k wrong keys may make 1 to k calls more than the script; with no wrong keys the check is exact.
-- **Thinking.** The engine reports no thinking tokens. A remote-side run that asks for a thinking budget (`--think-budget`) fails `thinking_budget_reaches_the_model`, as the budget never reaches the model.
-- **The rows.** Where the listener heard none of an agent's replies but the agent called tools, its row has None for what only the listener counts: `wrong_key_calls`, `thinking_tokens` and `think_calls`. On the local side the rows are as before.
+- **Each agent.** The check compares each agent's calls with its own script, so one agent's slack cannot hide another's calls off the script. Its detail gives the campaign's totals and names up to ten agents for each reason it fails (`calls off the script`, `a turn failed`, `usage missing or partial`, `fields missing`).
+- **Wrong keys.** Nothing on the remote side says which reply carried a wrong key, and an engine's reply may carry several tool calls. So an agent with k wrong keys may make 1 to k calls more than its script; an agent with none must make exactly its script's calls.
+- **One tool call per reply.** On both sides the check counts a model call for each of the script's tool calls and for each reply with a wrong key, as the stub model makes them. A model that puts two of the script's tool calls in one reply, or a wrong key beside one of them, makes fewer calls than that, and the check fails, naming the agent.
+- **Thinking.** The engine reports no thinking tokens. A remote-side run that asks for a thinking budget (`--think-budget`) fails `thinking_budget_reaches_the_model`, as the budget never reaches the model. Nor can a run turn thinking off: `RemoteAgents` passes no chat-template arguments to the engine, and Qwen3's template thinks unless told not to. So on Dragon's agents, Qwen3 probably thinks on every call, unlike the local side's `--model openai`, which turns thinking off. Its thinking then counts in `output_tokens`, and `max_tokens` must leave room for it, or a reply is cut short and the agent's calls leave its script.
+- **The rows.** Where the listener heard none of an agent's replies but the agent called `simulate`, `analyze`, `note` or `report`, its row has None for what only the listener counts: `wrong_key_calls`, `thinking_tokens` and `think_calls`. On the local side the rows are as before.
 
 **Run it.** `--remote FILE` runs the agents remote-side. FILE is a JSON object of AUTONMI's `RemoteAgents` fields (`autonmi.remote`, as in AUTONMI's `docs/concepts/remote-agents.md`): `pipelines` is a list of `Pipeline` fields, and `pipeline` a name, or a list of names, one per population. For Dragon's engine on one node with Qwen3-8B on one GPU:
 
@@ -255,13 +261,9 @@ A row without one of these fails the check, which names the field. The other dif
 ```
 
 ```shell
-dragon -s examples/agentic-screening/miniapp_screening.py --agents 16 --remote remote.json
+python -m dragon -s examples/agentic-screening/miniapp_screening.py --agents 16 --remote remote.json
 ```
 
-The runtime stays `local`: AUTONMI runs remote-side populations in the campaign's process, and the Dragon launcher runs the script. A model that needs a Hugging Face token reads it from `HF_TOKEN`, never from the file. The engine makes the model calls, so `--remote` refuses `--model openai`, and `--think-budget`, which would not reach the model. With `--remote` the run reads the remote side whatever the rows carry (`Screening(remote=True)`), so a row without AUTONMI's fields fails the check rather than passing as a local run's. Another script runs the screening remote-side by giving the campaign a `PopulationConfig(remote=RemoteAgents(...))`.
+The runtime stays `local`: AUTONMI runs remote-side populations in the campaign's process, and the Dragon launcher runs the script. A model that needs a Hugging Face token reads it from `HF_TOKEN`, never from the file. The engine makes the model calls, so `--remote` refuses `--model openai`, and `--think-budget`, which would not reach the model; the fleet's and the stub's knobs (`--stub-*`, `--cap-*`, `--reply-reserve`) do nothing, and no agent suspends, as a turn in an engine runs to its end. The script checks the file as it parses its flags, with AUTONMI's own check of what the engine needs (`autonmi.remote.require`), so a wrong field, an engine it cannot load, a missing Dragon or a `pipeline` list whose length is not `--populations` fails before anything starts. With `--remote` the run reads the remote side whatever the rows carry (`Screening(remote=True)`), so a row without AUTONMI's fields fails the check rather than passing as a local run's. Another script runs the screening remote-side by giving the campaign a `PopulationConfig(remote=RemoteAgents(...))`.
 
 The tests run the screening remote-side on an engine that plays the stub model over the tool bridge (`tests/integration/screening_engine.py`). They need AUTONMI's remote side, installed with AUTONMI's `requirements-remote.txt`; without it they skip.
-
-The script exits 0 when every check passes and the telemetry is complete. Its last line is the command that verifies the run again from its files: `python -m wfMiniAPI.verify RUN`, where `RUN` is the run directory. It exits 0, 3 (incomplete telemetry) or 4 (a check failed) as the run did, and 5 when it finds no run there.
-
-With the stub model, its per-agent results are identical to those of the benchmark's original LangGraph agents, agent for agent.

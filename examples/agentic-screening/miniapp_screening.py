@@ -28,7 +28,12 @@ of `autonmi.remote.RemoteAgents`' fields; for Dragon's engine, run the script wi
 
     {"engine": "dragon", "pipeline": "qwen", "batch": {"num_nodes": 1}, "turn_timeout_s": 600,
      "pipelines": [{"name": "qwen", "hardware": {"num_gpus": 1},
-                    "model": {"model_name": "Qwen/Qwen3-8B", "max_tokens": 2048}}]} With `--model openai` the fleet calls a model job's vLLM servers (temperature 0, 512 tokens,
+                    "model": {"model_name": "Qwen/Qwen3-8B", "max_tokens": 2048}}]}
+
+The engine makes the model calls, so the fleet's and the stub's knobs (`--stub-*`, `--cap-*`,
+`--reply-reserve`) do nothing there, and no agent suspends: a turn in an engine runs to its end.
+
+With `--model openai` the fleet calls a model job's vLLM servers (temperature 0, 512 tokens,
 thinking off), and the mini-app samples the servers' own counters over the campaign, so the run's
 checks can compare Flowgentic's token counts with the servers'.
 
@@ -105,7 +110,8 @@ def parse(argv=None) -> argparse.Namespace:
         "--remote", metavar="FILE", default=None,
         help="run the agents remote-side, on an engine such as Dragon's agents (AUTONMI's "
         "remote-side agents, experimental, in no AUTONMI release yet): a JSON object of "
-        "autonmi.remote.RemoteAgents' fields",
+        "autonmi.remote.RemoteAgents' fields. The engine makes the model calls: the fleet's and "
+        "the stub's knobs do nothing, and no agent suspends",
     )  # fmt: skip
     g.add_argument(
         "--timeout", type=float, default=None, help="seconds the populations may run, all together"
@@ -323,8 +329,18 @@ def parse(argv=None) -> argparse.Namespace:
             p.error("--remote: a thinking budget does not reach the engine; give no --think-budget")
         try:
             cfg.remote_agents = remote_agents(cfg.remote)
-        except (ImportError, OSError, ValueError, TypeError) as exc:
+            from autonmi.remote import require
+
+            require(cfg.remote_agents)  # the engine's pieces, here, before anything starts
+        except (ImportError, AttributeError, OSError, ValueError, TypeError) as exc:
             p.error(f"--remote {cfg.remote}: {exc}")
+        named = cfg.remote_agents.pipeline
+        if not isinstance(named, str) and len(named) != cfg.populations:
+            p.error(
+                f"--remote {cfg.remote}: pipeline names {len(named)} pipelines for "
+                f"{cfg.populations} populations (--populations): give one name, or one per "
+                "population"
+            )
     return cfg
 
 
@@ -422,6 +438,23 @@ async def run_miniapp(cfg: argparse.Namespace, run_dir: Path) -> int:
     return 0 if ok and report.exit_hint == 0 else 1
 
 
+def definition(cfg: argparse.Namespace, bench: Benchmark) -> Screening:
+    """The agents' definition, from the command line. With `--remote` it reads the remote side
+    whatever the rows carry, so a row without AUTONMI's remote-side fields fails the check of the
+    model calls instead of passing as a local run's."""
+    return Screening(
+        bench,
+        stub_latency_s=cfg.stub_latency,
+        stub_kv_tokens=cfg.stub_kv_tokens,
+        stub_decode_rate=cfg.stub_decode_rate,
+        stub_think_median=cfg.stub_think_median,
+        stub_think_sigma=cfg.stub_think_sigma,
+        max_tokens=cfg.max_tokens,
+        tokenizer=cfg.tokenizer,
+        remote=True if cfg.remote_agents is not None else None,
+    )
+
+
 async def miniapp_workflow(cfg, flow, run_dir: Path, logger, app) -> bool:
     bench = benchmark(cfg)
     model = None
@@ -435,17 +468,7 @@ async def miniapp_workflow(cfg, flow, run_dir: Path, logger, app) -> bool:
         )
     campaign = Campaign(
         flow,
-        Screening(
-            bench,
-            stub_latency_s=cfg.stub_latency,
-            stub_kv_tokens=cfg.stub_kv_tokens,
-            stub_decode_rate=cfg.stub_decode_rate,
-            stub_think_median=cfg.stub_think_median,
-            stub_think_sigma=cfg.stub_think_sigma,
-            max_tokens=cfg.max_tokens,
-            tokenizer=cfg.tokenizer,
-            remote=True if cfg.remote_agents is not None else None,
-        ),
+        definition(cfg, bench),
         CampaignConfig(
             run_dir=str(run_dir),
             populations=cfg.populations,

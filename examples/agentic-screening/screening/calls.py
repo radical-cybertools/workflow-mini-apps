@@ -15,10 +15,16 @@ passed `analyze` a wrong key.
   (`model_calls`), and adds `REMOTE_FIELDS` to every row. The check reads those: every row must
   carry them, no turn may have failed, and every turn must have reported its usage in full
   (`usage_partial` 0), or the calls cannot be counted. Nothing groups an agent's wrong keys by
-  reply (Dragon's agents may put several tool calls in one reply), so each agent with wrong keys
-  adds at least one call and at most one per wrong key: the calls must lie in that range, which is
-  one number when no agent had a wrong key. The engine reports no thinking tokens, so the remote
-  side counts none.
+  reply (Dragon's agents may put several tool calls in one reply), so an agent with wrong keys
+  makes at least one call more than the script and at most one per wrong key. Each agent's calls
+  must lie in its own range, which is one number for an agent with no wrong key: one agent's wrong
+  keys cannot hide another's calls off the script. The engine reports no thinking tokens, so the
+  remote side counts none.
+
+Both sides count one model call per reply, and assume that each of the script's tool calls, and each
+wrong key, has a reply of its own, as the stub model's do. A model that puts two of the script's
+tool calls in one reply, or a wrong key beside one of them, makes fewer calls than the check
+expects, and fails it.
 
 The side is the rows': remote when any row carries one of `REMOTE_FIELDS`, which AUTONMI adds to
 every row exactly when the population config sets `remote`. `side` overrides it.
@@ -98,7 +104,10 @@ def _local(bench: Benchmark, rows: list[dict]) -> tuple[bool, dict]:
 
 
 def _remote(bench: Benchmark, rows: list[dict]) -> tuple[bool, dict]:
-    """The engine's calls, from AUTONMI's remote-side fields, against the script."""
+    """The engine's calls, from AUTONMI's remote-side fields, against the script, agent by agent.
+    The detail gives the campaign's totals: `scripted` and `scripted_most` bound the calls of the
+    whole campaign, and `agents_off_script` counts the agents whose calls are outside their own
+    range (an agent whose row lacks `model_calls` counts under `missing`)."""
     missing: dict[str, int] = {}
     examples: dict[str, list[str]] = {}
 
@@ -108,6 +117,7 @@ def _remote(bench: Benchmark, rows: list[dict]) -> tuple[bool, dict]:
             names.append(str(row.get("agent_id")))
 
     sums = dict.fromkeys(COUNTS, 0)
+    off = 0
     for row in rows:
         absent = [f for f in ("model_calls", *REMOTE_FIELDS) if f not in row]
         absent += [f for f in COUNTS if f in row and not _count(row[f])]
@@ -122,6 +132,13 @@ def _remote(bench: Benchmark, rows: list[dict]) -> tuple[bool, dict]:
             note("a turn failed", row)
         if _count(row.get("usage_partial")) and row["usage_partial"]:
             note("usage missing or partial", row)
+        if _count(row.get("model_calls")):  # each agent against its own script
+            keys = len(row.get("wrong_keys") or ())
+            extra = row["model_calls"] - bench.model_calls_per_agent(len(row["sims"]))
+            extra -= row.get("nudges", 0)
+            if not min(keys, 1) <= extra <= keys:
+                off += 1
+                note("calls off the script", row)
 
     calls = sums["model_calls"]
     nudges = sum(r.get("nudges", 0) for r in rows)
@@ -141,6 +158,7 @@ def _remote(bench: Benchmark, rows: list[dict]) -> tuple[bool, dict]:
         "nudges": nudges,
         "wrong_keys": wrong_keys,
         "agents_with_wrong_keys": with_wrong_keys,
+        "agents_off_script": off,
         "turns": sums["turns"],
         "turns_failed": sums["turns_failed"],
         "usage_partial": sums["usage_partial"],
@@ -153,10 +171,5 @@ def _remote(bench: Benchmark, rows: list[dict]) -> tuple[bool, dict]:
         "missing": dict(sorted(missing.items())),
         "examples": examples,
     }
-    ok = (
-        not missing
-        and sums["turns_failed"] == 0
-        and sums["usage_partial"] == 0
-        and least <= calls <= most
-    )
+    ok = not missing and sums["turns_failed"] == 0 and sums["usage_partial"] == 0 and not off
     return ok, detail

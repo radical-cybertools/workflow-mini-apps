@@ -44,7 +44,8 @@ def screening(monkeypatch):
 
 def remote_row(bench, i: int, sims: int = 2, **fields) -> dict:
     """A row as AUTONMI gives a remote-side agent's that followed the workflow: the screening's
-    fields, AUTONMI's, and its remote-side fields (one turn, the script's calls, full usage)."""
+    fields (None for what only the fleet's listener counts, as it heard nothing), AUTONMI's, and
+    its remote-side fields (one turn, the script's calls, full usage)."""
     cid = f"mat-{i:06d}"
     row = {
         "agent_id": cid,
@@ -55,7 +56,7 @@ def remote_row(bench, i: int, sims: int = 2, **fields) -> dict:
         "analyses": sims,
         "store_misses": 0,
         "wrong_keys": [],
-        "wrong_key_calls": 0,
+        "wrong_key_calls": None,
         "report": None,
         "finished": True,
         "status": "done",
@@ -77,6 +78,7 @@ def remote_row(bench, i: int, sims: int = 2, **fields) -> dict:
 
 def local_row(bench, i: int, sims: int = 2, **fields) -> dict:
     """A row as AUTONMI 0.1.1 gives a local-side agent's: no remote-side fields."""
+    fields = {"wrong_key_calls": 0, **fields}
     row = remote_row(bench, i, sims, model_wait_s=0.1, model_service_s=0.5, **fields)
     for f in ("turns", "turns_failed", "prompt_tokens", "output_tokens", "cached_prompt_tokens"):
         del row[f]
@@ -208,6 +210,57 @@ def test_wrong_keys_allow_one_call_per_agent_up_to_one_per_key(screening):
     assert detail["wrong_keys"] == 3 and detail["agents_with_wrong_keys"] == 2
 
 
+def test_one_agent_s_wrong_keys_do_not_hide_another_s_calls_off_the_script(screening):
+    """The range is each agent's: the campaign's totals can lie in the campaign's range while an
+    agent's calls are off its script."""
+    calls, Benchmark = screening
+    bench = Benchmark(agents=4)
+    script = bench.model_calls_per_agent(2)
+    cases = {
+        "3 wrong keys in one reply, 2 calls too many": [
+            {"wrong_keys": ["a", "b", "c"], "model_calls": script + 1},
+            {"model_calls": script + 2},
+        ],
+        "2 wrong keys in two replies, 1 call too few": [
+            {"wrong_keys": ["a", "b"], "model_calls": script + 2},
+            {"model_calls": script - 1},
+        ],
+    }
+    for case, changes in cases.items():
+        rows = [remote_row(bench, i) for i in range(4)]
+        for row, change in zip(rows, changes):
+            row.update(change)
+        ok, detail = calls.model_calls(bench, rows)
+        assert detail["scripted"] <= detail["model_calls"] <= detail["scripted_most"], case
+        assert not ok, case
+        assert detail["agents_off_script"] == 1, case
+        assert detail["examples"] == {"calls off the script": ["mat-000001"]}, case
+
+
+def test_an_agent_that_never_started_is_named(screening):
+    """AUTONMI's row of an agent whose start failed: no turn, no calls."""
+    calls, Benchmark = screening
+    bench = Benchmark(agents=2)
+    rows = [remote_row(bench, i) for i in range(2)]
+    rows[1].update(
+        sims=[], simulations=0, analyses=0, model_calls=0, turns=0, prompt_tokens=0,
+        output_tokens=0, cached_prompt_tokens=0, pipeline=None, status="failed", finished=False,
+    )  # fmt: skip
+    ok, detail = calls.model_calls(bench, rows)
+    assert not ok and detail["examples"] == {"calls off the script": ["mat-000001"]}
+
+
+def test_remote_rows_read_as_a_local_run_s_do_not_raise(screening):
+    """A remote-side row has None for `wrong_key_calls`: told the local side, the check counts it
+    as no wrong key."""
+    calls, Benchmark = screening
+    bench = Benchmark(agents=2)
+    rows = [remote_row(bench, i) for i in range(2)]
+    assert rows[0]["wrong_key_calls"] is None
+    ok, detail = calls.model_calls(bench, rows, side="local")
+    assert ok and detail["wrong_key_calls"] == 0
+
+
 def test_a_nudge_is_one_call_more_on_the_remote_side(screening):
     """A nudge is a second turn, with its own model calls in the engine's usage."""
     calls, Benchmark = screening
@@ -227,6 +280,7 @@ def test_calls_off_the_script_fail_on_the_remote_side(screening):
         rows[0]["model_calls"] += change
         ok, detail = calls.model_calls(bench, rows)
         assert not ok and detail["model_calls"] == detail["scripted"] + change
+        assert detail["examples"] == {"calls off the script": ["mat-000000"]}
 
 
 def test_an_ended_session_is_counted(screening):
@@ -341,14 +395,19 @@ def test_a_row_has_none_for_what_only_the_listener_counts_when_it_heard_nothing(
     from autonmi.agent import PopulationContext
     from screening.agent import Record, Screening
 
-    bench = Benchmark(agents=3, sim_cost_sigma=0.5)
+    bench = Benchmark(agents=5, sim_cost_sigma=0.5)
     heard = Record("mat-000000", asked=2, analyses=2, replies=6, wrong_keys=["x"])
     heard.wrong_key_replies.add(3)
     unheard = Record("mat-000001", asked=2, analyses=2, wrong_keys=["y", "z"], report={"s": 1})
     idle = Record("mat-000002")  # no reply and no tool call: nothing to tell the sides apart
-    pop = PopulationContext(0, [r.cid for r in (heard, unheard, idle)], None, "", tmp_path, bench)
-    pop.state["records"] = {r.cid: r for r in (heard, unheard, idle)}
+    keys_only = Record("mat-000003", wrong_keys=["w"])  # only a wrong key, then nothing
+    report_only = Record("mat-000004", report={"s": 1})  # reported without simulating
+    every = (heard, unheard, idle, keys_only, report_only)
+    pop = PopulationContext(0, [r.cid for r in every], None, "", tmp_path, bench)
+    pop.state["records"] = {r.cid: r for r in every}
     rows = {r["agent_id"]: r for r in Screening(bench).rows(pop)}
+    assert rows["mat-000003"]["wrong_key_calls"] is None
+    assert rows["mat-000004"]["wrong_key_calls"] is None
     assert rows["mat-000000"]["wrong_key_calls"] == 1
     assert rows["mat-000000"]["thinking_tokens"] == 0 and rows["mat-000000"]["think_calls"] == []
     assert rows["mat-000001"]["wrong_key_calls"] is None
@@ -489,6 +548,24 @@ def test_wrong_keys_stay_within_the_check_s_range_however_replies_carry_them(
     )
 
 
+@needs_remote_side
+def test_a_nudge_is_a_second_turn_and_one_call_more_on_the_remote_side(monkeypatch, tmp_path):
+    """Agents that end their turn without a report: the screening nudges each once, AUTONMI runs
+    the nudge as a second turn, and every check passes."""
+    campaign, engines = run_remote(monkeypatch, tmp_path, "forgetful_engine", lookup_calls=0)
+    checks = {c.name: c for c in campaign.checks}
+    assert all(c.ok for c in checks.values()), {n: c.detail for n, c in checks.items() if not c.ok}
+    rows = {r["agent_id"]: r for r in campaign.rows()}
+    nudged = {a for a, r in rows.items() if r.get("nudges")}
+    assert nudged == {"mat-000000", "mat-000003"}
+    bench = engines.bench()
+    for a, r in rows.items():
+        script = bench.model_calls_per_agent(len(r["sims"]))
+        assert r["turns"] == (2 if a in nudged else 1)
+        assert r["model_calls"] == script + (1 if a in nudged else 0)
+    assert checks["model_calls_as_scripted"].detail["nudges"] == 2
+
+
 # --- the script's --remote ---------------------------------------------------------------------
 
 SCRIPT = EXAMPLE / "miniapp_screening.py"
@@ -520,8 +597,10 @@ DRAGON = {
 
 @needs_framework
 def test_without_remote_the_script_is_as_before(tmp_path):
-    cfg = script().parse([])
+    module = script()
+    cfg = module.parse([])
     assert cfg.remote is None and cfg.remote_agents is None
+    assert module.definition(cfg, module.benchmark(cfg)).remote is None  # the side is the rows'
 
 
 @needs_framework
@@ -535,23 +614,34 @@ def test_remote_says_it_needs_an_autonmi_with_remote_side_agents(tmp_path, capsy
     assert "needs AUTONMI's remote-side agents (autonmi.remote)" in capsys.readouterr().err
 
 
+ENGINE = {"engine": "screening_engine:screening_engine"}
+"""A file of `--remote` whose engine loads here: the tests' engine (`screening_engine.py`)."""
+
+
+def _dragon_agents() -> bool:
+    return _installed("dragon.ai.agent.batch", "dragon.ai.inference")
+
+
 @needs_remote_side
-def test_remote_builds_autonmi_s_settings_from_a_json_file(tmp_path):
+def test_remote_builds_autonmi_s_settings_from_a_json_file(tmp_path, monkeypatch):
     from autonmi.remote import Pipeline, RemoteAgents
 
+    monkeypatch.syspath_prepend(str(HERE))
     path = tmp_path / "remote.json"
     path.write_text(json.dumps(DRAGON))
-    cfg = script().parse(["--remote", str(path)])
-    remote = cfg.remote_agents
+    remote = script().remote_agents(str(path))  # Dragon's engine loads only where Dragon is
     assert isinstance(remote, RemoteAgents) and remote.engine == "dragon"
     assert remote.pipelines == (
         Pipeline("qwen", {"model_name": "Qwen/Qwen3-8B", "max_tokens": 2048}, {"num_gpus": 1}),
     )
     assert remote.pipeline == "qwen" and remote.batch == {"num_nodes": 1}
     assert remote.turn_timeout_s == 600
-    per_population = {**DRAGON, "pipeline": ["qwen", "qwen"]}
-    path.write_text(json.dumps(per_population))
-    assert script().parse(["--remote", str(path)]).remote_agents.pipeline == ("qwen", "qwen")
+    path.write_text(json.dumps({**ENGINE, "pipeline": ["a", "b"], "turn_timeout_s": 60}))
+    module = script()
+    cfg = module.parse(["--remote", str(path), "--populations", "2"])
+    assert cfg.remote_agents.pipeline == ("a", "b") and cfg.remote_agents.turn_timeout_s == 60
+    # the script reads the remote side whatever the rows carry
+    assert module.definition(cfg, module.benchmark(cfg)).remote is True
 
 
 @needs_remote_side
@@ -566,6 +656,17 @@ def test_remote_builds_autonmi_s_settings_from_a_json_file(tmp_path):
         (["--remote-file-is", '{"engin": "dragon"}'], "unexpected keyword argument 'engin'"),
         (["--remote-file-is", '{"engine": "dragon"}'], "pipelines"),  # AUTONMI's own refusal
         (["--remote-file-is", "missing"], "No such file"),
+        (["--remote-file-is", '{"engine": "nosuch_module:make"}'], "No module named 'nosuch_"),
+        (["--remote-file-is", '{"engine": "screening_engine:nothing"}'], "has no attribute"),
+        (
+            ["--remote-file-is", json.dumps({**ENGINE, "pipeline": ["a", "b", "c"]}), "2"],
+            "pipeline names 3 pipelines for 2 populations",
+        ),
+        pytest.param(
+            [],
+            "remote-side agents on Dragon need",
+            marks=pytest.mark.skipif(_dragon_agents(), reason="Dragon's agents are here"),
+        ),
     ],
     ids=[
         "dragon-runtime",
@@ -576,17 +677,23 @@ def test_remote_builds_autonmi_s_settings_from_a_json_file(tmp_path):
         "typo",
         "no-pipe",
         "gone",
+        "no-module",
+        "no-factory",
+        "pipelines-not-populations",
+        "no-dragon",
     ],
 )
-def test_remote_refuses_what_cannot_run_remote_side(tmp_path, capsys, args, says):
+def test_remote_refuses_what_cannot_run_remote_side(tmp_path, monkeypatch, capsys, args, says):
+    """Each refusal comes as the script parses its flags, before anything starts."""
+    monkeypatch.syspath_prepend(str(HERE))
     path = tmp_path / "remote.json"
     path.write_text(json.dumps(DRAGON))
-    if args[0] == "--remote-file-is":
+    if args and args[0] == "--remote-file-is":
         if args[1] == "missing":
             path = tmp_path / "missing.json"
         else:
             path.write_text(args[1])
-        args = []
+        args = ["--populations", args[2]] if len(args) > 2 else []
     with pytest.raises(SystemExit) as exit:
         script().parse(["--remote", str(path), *args])
     assert exit.value.code == 2
@@ -598,24 +705,26 @@ def test_the_script_runs_the_screening_remote_side_and_passes_its_checks(tmp_pat
     """The script with `--remote`, as a user runs it, in a process of its own: its agents on the
     engine that plays the stub over the tool bridge; every check passes, the calls' on the remote
     side, and the run registers no check of the fleet's calls."""
+    import dataclasses
     import os
     import subprocess
 
     remote = tmp_path / "remote.json"
-    remote.write_text(json.dumps({"engine": "screening_engine:screening_engine"}))
-    knobs = {"agents": 12, "sim_median_s": 0.01, "sim_burn": False}
+    remote.write_text(json.dumps(ENGINE))
+    run_dir = tmp_path / "run"
+    args = [
+        "--agents", "12", "--populations", "2", "--workers", "4", "--sim-median", "0.01",
+        "--no-burn", "--stagger-interval", "0.01", "--run-dir", str(run_dir),
+    ]  # fmt: skip
+    module = script()
+    knobs = dataclasses.asdict(module.benchmark(module.parse(args)))  # the engine plays the same
     env = {
         **os.environ,
         "PYTHONPATH": os.pathsep.join(filter(None, [str(HERE), os.environ.get("PYTHONPATH")])),
         "SCREENING_ENGINE_BENCH": json.dumps(knobs),
     }
-    run_dir = tmp_path / "run"
     proc = subprocess.run(
-        [
-            sys.executable, str(SCRIPT), "--agents", "12", "--populations", "2", "--workers", "4",
-            "--sim-median", "0.01", "--no-burn", "--stagger-interval", "0.01",
-            "--run-dir", str(run_dir), "--remote", str(remote),
-        ],
+        [sys.executable, str(SCRIPT), *args, "--remote", str(remote)],
         capture_output=True,
         text=True,
         timeout=600,

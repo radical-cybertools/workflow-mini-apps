@@ -25,6 +25,7 @@ from rhapsody.backends.agents import TurnResult
 from rhapsody.testing.echo_agent import EchoAgentBackend
 from screening import physics
 from screening.benchmark import Benchmark
+from screening.prompts import NUDGE
 from screening.stub import ScreeningStub, tool_results
 
 BENCH = None
@@ -35,7 +36,8 @@ def bench() -> Benchmark:
     """The run's benchmark: `BENCH`, or else the knobs in `SCREENING_ENGINE_BENCH`."""
     if BENCH is not None:
         return BENCH
-    return Benchmark(**json.loads(os.environ["SCREENING_ENGINE_BENCH"]))
+    knobs = json.loads(os.environ["SCREENING_ENGINE_BENCH"])
+    return Benchmark(**{k: tuple(v) if isinstance(v, list) else v for k, v in knobs.items()})
 
 
 ENGINES: list = []
@@ -51,11 +53,16 @@ class ScreeningEngine(EchoAgentBackend):
     `max_tool_call_iterations` steps. `partial` names agents whose usage the engine reports as
     partial. `miscopy` names agents that pass `analyze` two wrong keys the first time they analyze,
     in one reply, or with `apart` in two replies one after the other, then the key they are given
-    back.
+    back. `forget` names agents that end their first turn without calling `report`, so that the
+    screening nudges them, and report in the turn the nudge starts.
     """
 
     def __init__(
-        self, partial: tuple[str, ...] = (), miscopy: tuple[str, ...] = (), apart: bool = False
+        self,
+        partial: tuple[str, ...] = (),
+        miscopy: tuple[str, ...] = (),
+        apart: bool = False,
+        forget: tuple[str, ...] = (),
     ) -> None:
         super().__init__("agents")
         self.apart = apart
@@ -63,6 +70,7 @@ class ScreeningEngine(EchoAgentBackend):
         self.servers: dict[str, list] = {}
         self.partial = set(partial)
         self.miscopy = set(miscopy)
+        self.forget = set(forget)
         self.steps: dict[str, list[int]] = {}  # agent -> each reply's tool calls, in order
 
     async def start_agents(self, specs):
@@ -117,6 +125,9 @@ class ScreeningEngine(EchoAgentBackend):
         call = self.stub.next_call(messages)
         if call is None:
             return []
+        nudged = any(m.get("role") == "user" and m.get("content") == NUDGE for m in messages)
+        if call[0] == "report" and agent_id in self.forget and not nudged:
+            return []  # the turn ends without a report: the screening nudges the agent
         analyzed = any(n == "analyze" for n, _ in results)
         if call[0] == "analyze" and agent_id in self.miscopy and not analyzed:
             key = call[1]["result_key"]
@@ -193,5 +204,13 @@ def miscopy_apart_engine() -> ScreeningEngine:
     """Every third agent passes `analyze` two wrong keys, in two replies one after the other."""
     agents = [physics.cid_of(i) for i in range(bench().agents) if i % 3 == 0]
     engine = ScreeningEngine(miscopy=tuple(agents), apart=True)
+    ENGINES.append(engine)
+    return engine
+
+
+def forgetful_engine() -> ScreeningEngine:
+    """Every third agent ends its first turn without its report, and reports when nudged."""
+    agents = [physics.cid_of(i) for i in range(bench().agents) if i % 3 == 0]
+    engine = ScreeningEngine(forget=tuple(agents))
     ENGINES.append(engine)
     return engine

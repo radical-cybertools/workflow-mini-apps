@@ -10,8 +10,9 @@
   `model_calls_as_scripted` then reads AUTONMI's remote-side row fields: the engine's
   `model_calls`, which must match the script, with no failed turn (`turns_failed`) and no turn
   whose usage is missing or partial (`usage_partial`). A row without one of the fields fails the
-  check. An agent with wrong keys may make one call more per wrong key, as nothing groups them
-  by reply. A remote-side run that asks for a thinking budget fails
+  check. Each agent's calls must match its own script, so one agent's slack cannot hide
+  another's calls; an agent with wrong keys may make one call more per wrong key, as nothing
+  groups them by reply. A remote-side run that asks for a thinking budget fails
   `thinking_budget_reaches_the_model`. The side comes from the rows, which carry the remote-side
   fields exactly when the population config sets `remote`; `Screening(remote=...)` overrides it.
   The check lives in `screening/calls.py`, which needs no framework. A local run's rows and
@@ -20,6 +21,8 @@
   AUTONMI's `RemoteAgents` fields, with `pipelines` as a list of `Pipeline` fields. It needs an
   AUTONMI with remote-side agents, refuses `--runtime dragon` (run the script under `dragon -s`
   instead), `--model` and `--think-budget`, and reads the remote side whatever the rows carry.
+  It checks the file with AUTONMI's own check of what the engine needs as it parses its flags,
+  so a wrong file fails before anything starts.
 
 ## 0.3.1 (2026-12-01)
 
