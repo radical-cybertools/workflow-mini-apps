@@ -8,6 +8,7 @@ without it).
 """
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -486,3 +487,152 @@ def test_wrong_keys_stay_within_the_check_s_range_however_replies_carry_them(
     assert (
         len(rows["mat-000000"]["wrong_keys"]) == 2 and rows["mat-000000"]["wrong_key_calls"] is None
     )
+
+
+# --- the script's --remote ---------------------------------------------------------------------
+
+SCRIPT = EXAMPLE / "miniapp_screening.py"
+
+
+def script():
+    """The example's script as a module, for its command line."""
+    spec = importlib.util.spec_from_file_location("miniapp_screening", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+DRAGON = {
+    "engine": "dragon",
+    "pipelines": [
+        {
+            "name": "qwen",
+            "model": {"model_name": "Qwen/Qwen3-8B", "max_tokens": 2048},
+            "hardware": {"num_gpus": 1},
+        }
+    ],
+    "pipeline": "qwen",
+    "batch": {"num_nodes": 1},
+    "turn_timeout_s": 600,
+}
+"""The README's example of `--remote`'s file."""
+
+
+@needs_framework
+def test_without_remote_the_script_is_as_before(tmp_path):
+    cfg = script().parse([])
+    assert cfg.remote is None and cfg.remote_agents is None
+
+
+@needs_framework
+@pytest.mark.skipif(_installed("autonmi.remote"), reason="this AUTONMI has remote-side agents")
+def test_remote_says_it_needs_an_autonmi_with_remote_side_agents(tmp_path, capsys):
+    path = tmp_path / "remote.json"
+    path.write_text(json.dumps(DRAGON))
+    with pytest.raises(SystemExit) as exit:
+        script().parse(["--remote", str(path)])
+    assert exit.value.code == 2
+    assert "needs AUTONMI's remote-side agents (autonmi.remote)" in capsys.readouterr().err
+
+
+@needs_remote_side
+def test_remote_builds_autonmi_s_settings_from_a_json_file(tmp_path):
+    from autonmi.remote import Pipeline, RemoteAgents
+
+    path = tmp_path / "remote.json"
+    path.write_text(json.dumps(DRAGON))
+    cfg = script().parse(["--remote", str(path)])
+    remote = cfg.remote_agents
+    assert isinstance(remote, RemoteAgents) and remote.engine == "dragon"
+    assert remote.pipelines == (
+        Pipeline("qwen", {"model_name": "Qwen/Qwen3-8B", "max_tokens": 2048}, {"num_gpus": 1}),
+    )
+    assert remote.pipeline == "qwen" and remote.batch == {"num_nodes": 1}
+    assert remote.turn_timeout_s == 600
+    per_population = {**DRAGON, "pipeline": ["qwen", "qwen"]}
+    path.write_text(json.dumps(per_population))
+    assert script().parse(["--remote", str(path)]).remote_agents.pipeline == ("qwen", "qwen")
+
+
+@needs_remote_side
+@pytest.mark.parametrize(
+    "args, says",
+    [
+        (["--runtime", "dragon"], "--remote runs with --runtime local"),
+        (["--model", "openai"], "the engine makes the model calls"),
+        (["--think-budget", "256"], "a thinking budget does not reach the engine"),
+        (["--remote-file-is", "not-json"], "Expecting value"),
+        (["--remote-file-is", "[1]"], "a JSON object of RemoteAgents' fields, not list"),
+        (["--remote-file-is", '{"engin": "dragon"}'], "unexpected keyword argument 'engin'"),
+        (["--remote-file-is", '{"engine": "dragon"}'], "pipelines"),  # AUTONMI's own refusal
+        (["--remote-file-is", "missing"], "No such file"),
+    ],
+    ids=[
+        "dragon-runtime",
+        "a-model",
+        "thinking",
+        "not-json",
+        "not-object",
+        "typo",
+        "no-pipe",
+        "gone",
+    ],
+)
+def test_remote_refuses_what_cannot_run_remote_side(tmp_path, capsys, args, says):
+    path = tmp_path / "remote.json"
+    path.write_text(json.dumps(DRAGON))
+    if args[0] == "--remote-file-is":
+        if args[1] == "missing":
+            path = tmp_path / "missing.json"
+        else:
+            path.write_text(args[1])
+        args = []
+    with pytest.raises(SystemExit) as exit:
+        script().parse(["--remote", str(path), *args])
+    assert exit.value.code == 2
+    assert says in capsys.readouterr().err
+
+
+@needs_remote_side
+def test_the_script_runs_the_screening_remote_side_and_passes_its_checks(tmp_path):
+    """The script with `--remote`, as a user runs it, in a process of its own: its agents on the
+    engine that plays the stub over the tool bridge; every check passes, the calls' on the remote
+    side, and the run registers no check of the fleet's calls."""
+    import os
+    import subprocess
+
+    remote = tmp_path / "remote.json"
+    remote.write_text(json.dumps({"engine": "screening_engine:screening_engine"}))
+    knobs = {"agents": 12, "sim_median_s": 0.01, "sim_burn": False}
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(filter(None, [str(HERE), os.environ.get("PYTHONPATH")])),
+        "SCREENING_ENGINE_BENCH": json.dumps(knobs),
+    }
+    run_dir = tmp_path / "run"
+    proc = subprocess.run(
+        [
+            sys.executable, str(SCRIPT), "--agents", "12", "--populations", "2", "--workers", "4",
+            "--sim-median", "0.01", "--no-burn", "--stagger-interval", "0.01",
+            "--run-dir", str(run_dir), "--remote", str(remote),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        cwd=tmp_path,
+        env=env,
+    )  # fmt: skip
+    summary = run_dir / "summary.json"
+    assert summary.exists(), proc.stdout[-2000:] + proc.stderr[-2000:]
+    summary = json.loads(summary.read_text())
+    checks = {c["name"]: c for c in summary["checks"]}
+    assert proc.returncode == 0, {n: c["detail"] for n, c in checks.items() if not c["ok"]}
+    assert all(c["ok"] for c in checks.values())
+    detail = checks["model_calls_as_scripted"]["detail"]
+    assert detail["side"] == "remote" and detail["model_calls"] == detail["scripted"] > 0
+    assert detail["turns"] == 12 and detail["usage_partial"] == 0
+    assert {"remote_agents_stopped", "remote_usage_complete"} <= set(checks)
+    assert "fleet_calls_match_the_rows" not in checks
+    config = json.loads((run_dir / "campaign.json").read_text())["config"]
+    assert config["runtime"] == "local"
+    assert config["population"]["remote"]["engine"] == "screening_engine:screening_engine"

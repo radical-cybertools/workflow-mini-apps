@@ -16,6 +16,10 @@
   fields exactly when the population config sets `remote`; `Screening(remote=...)` overrides it.
   The check lives in `screening/calls.py`, which needs no framework. A local run's rows and
   checks are as before, and the example still pins AUTONMI 0.1.1, which has no remote side.
+- **agentic-screening's `--remote FILE`** runs the agents remote-side: FILE is a JSON object of
+  AUTONMI's `RemoteAgents` fields, with `pipelines` as a list of `Pipeline` fields. It needs an
+  AUTONMI with remote-side agents, refuses `--runtime dragon` (run the script under `dragon -s`
+  instead), `--model` and `--think-budget`, and reads the remote side whatever the rows carry.
 
 ## 0.3.1 (2026-12-01)
 

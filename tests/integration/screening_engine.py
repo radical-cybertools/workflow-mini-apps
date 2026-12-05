@@ -9,7 +9,9 @@ step of a turn is one model call in the turn's usage. It needs RHAPSODY's agent 
 echo engine, which no RHAPSODY release has yet.
 
 The factories take no arguments: the test sets ``BENCH``, the run's benchmark, before the campaign
-starts, and reads the engines made from ``ENGINES``.
+starts, or, for a run in a process of its own, ``SCREENING_ENGINE_BENCH`` in the environment, the
+benchmark's knobs as a JSON object (``Benchmark(**knobs)``); it reads the engines made from
+``ENGINES``.
 """
 
 from __future__ import annotations
@@ -17,14 +19,24 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import os
 
 from rhapsody.backends.agents import TurnResult
 from rhapsody.testing.echo_agent import EchoAgentBackend
 from screening import physics
+from screening.benchmark import Benchmark
 from screening.stub import ScreeningStub, tool_results
 
 BENCH = None
 """The run's `screening.benchmark.Benchmark`, set by the test."""
+
+
+def bench() -> Benchmark:
+    """The run's benchmark: `BENCH`, or else the knobs in `SCREENING_ENGINE_BENCH`."""
+    if BENCH is not None:
+        return BENCH
+    return Benchmark(**json.loads(os.environ["SCREENING_ENGINE_BENCH"]))
+
 
 ENGINES: list = []
 """Every engine the factories below made, in order."""
@@ -47,7 +59,7 @@ class ScreeningEngine(EchoAgentBackend):
     ) -> None:
         super().__init__("agents")
         self.apart = apart
-        self.stub = ScreeningStub(BENCH)
+        self.stub = ScreeningStub(bench())
         self.servers: dict[str, list] = {}
         self.partial = set(partial)
         self.miscopy = set(miscopy)
@@ -171,7 +183,7 @@ def partial_engine() -> ScreeningEngine:
 
 def miscopy_engine() -> ScreeningEngine:
     """Every third agent passes `analyze` two wrong keys in one reply, once."""
-    agents = [physics.cid_of(i) for i in range(BENCH.agents) if i % 3 == 0]
+    agents = [physics.cid_of(i) for i in range(bench().agents) if i % 3 == 0]
     engine = ScreeningEngine(miscopy=tuple(agents))
     ENGINES.append(engine)
     return engine
@@ -179,7 +191,7 @@ def miscopy_engine() -> ScreeningEngine:
 
 def miscopy_apart_engine() -> ScreeningEngine:
     """Every third agent passes `analyze` two wrong keys, in two replies one after the other."""
-    agents = [physics.cid_of(i) for i in range(BENCH.agents) if i % 3 == 0]
+    agents = [physics.cid_of(i) for i in range(bench().agents) if i % 3 == 0]
     engine = ScreeningEngine(miscopy=tuple(agents), apart=True)
     ENGINES.append(engine)
     return engine

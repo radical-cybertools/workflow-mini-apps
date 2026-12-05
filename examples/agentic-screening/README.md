@@ -88,7 +88,7 @@ python -m dragon -s examples/agentic-screening/miniapp_screening.py --runtime dr
 The script puts `screening/` first on `PYTHONPATH`, so that the processes the run starts import it too: the MCP servers and, under Dragon, the populations and their workers.
 
 `--help` lists every knob with its default, in groups:
-- **the campaign:** `--agents`, `--seed`, `--populations`, `--runtime`, `--timeout`;
+- **the campaign:** `--agents`, `--seed`, `--populations`, `--runtime`, `--remote` (the remote side, below), `--timeout`;
 - **what the agents do:**
   - simulation length (`--sim-median`, `--sim-sigma`, `--sim-distribution`, `--sim-range`);
   - the cost spread (`--sim-cost-sigma`), simulations per agent (`--sims-per-agent`, `--max-sims`), burn or sleep (`--no-burn`), a compute kernel (`--sim-kernel`, `--sim-kernel-size`, `--sim-kernel-device`);
@@ -240,18 +240,25 @@ A row without one of these fails the check, which names the field. The other dif
 - **Thinking.** The engine reports no thinking tokens. A remote-side run that asks for a thinking budget (`--think-budget`) fails `thinking_budget_reaches_the_model`, as the budget never reaches the model.
 - **The rows.** Where the listener heard none of an agent's replies but the agent called tools, its row has None for what only the listener counts: `wrong_key_calls`, `thinking_tokens` and `think_calls`. On the local side the rows are as before.
 
-`miniapp_screening.py` has no remote-side options yet. A script runs the screening remote-side by giving the campaign a population config with `remote`, as in AUTONMI's `docs/concepts/remote-agents.md`:
+**Run it.** `--remote FILE` runs the agents remote-side. FILE is a JSON object of AUTONMI's `RemoteAgents` fields (`autonmi.remote`, as in AUTONMI's `docs/concepts/remote-agents.md`): `pipelines` is a list of `Pipeline` fields, and `pipeline` a name, or a list of names, one per population. For Dragon's engine on one node with Qwen3-8B on one GPU:
 
-```python
-from autonmi.remote import Pipeline, RemoteAgents
-
-remote = RemoteAgents(
-    engine="dragon",
-    pipelines=(Pipeline("qwen", {"model_name": "Qwen/Qwen3-8B"}, {"num_gpus": 1}),),
-    pipeline="qwen",
-)
-campaign = Campaign(flow, Screening(bench), CampaignConfig(..., population=PopulationConfig(remote=remote)))
+```json
+{
+  "engine": "dragon",
+  "pipelines": [
+    {"name": "qwen", "model": {"model_name": "Qwen/Qwen3-8B", "max_tokens": 2048}, "hardware": {"num_gpus": 1}}
+  ],
+  "pipeline": "qwen",
+  "batch": {"num_nodes": 1},
+  "turn_timeout_s": 600
+}
 ```
+
+```shell
+dragon -s examples/agentic-screening/miniapp_screening.py --agents 16 --remote remote.json
+```
+
+The runtime stays `local`: AUTONMI runs remote-side populations in the campaign's process, and the Dragon launcher runs the script. A model that needs a Hugging Face token reads it from `HF_TOKEN`, never from the file. The engine makes the model calls, so `--remote` refuses `--model openai`, and `--think-budget`, which would not reach the model. With `--remote` the run reads the remote side whatever the rows carry (`Screening(remote=True)`), so a row without AUTONMI's fields fails the check rather than passing as a local run's. Another script runs the screening remote-side by giving the campaign a `PopulationConfig(remote=RemoteAgents(...))`.
 
 The tests run the screening remote-side on an engine that plays the stub model over the tool bridge (`tests/integration/screening_engine.py`). They need AUTONMI's remote side, installed with AUTONMI's `requirements-remote.txt`; without it they skip.
 
