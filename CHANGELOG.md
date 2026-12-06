@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+### Added
+
+- **agentic-screening checks its model calls on AUTONMI's remote side.** With AUTONMI's
+  remote-side agents (`PopulationConfig.remote`, in no AUTONMI release yet), an engine such as
+  Dragon's agents makes the model calls, and the screening's listener on the fleet hears none.
+  `model_calls_as_scripted` then reads AUTONMI's remote-side row fields: the engine's
+  `model_calls`, which must match the script, with no failed turn (`turns_failed`) and no turn
+  whose usage is missing or partial (`usage_partial`). A row without one of the fields fails the
+  check. Each agent's calls must match its own script, so one agent's slack cannot hide
+  another's calls; an agent with wrong keys may make one call more per wrong key, as nothing
+  groups them by reply. A remote-side run that asks for a thinking budget fails
+  `thinking_budget_reaches_the_model`. The side comes from the rows, which carry the remote-side
+  fields exactly when the population config sets `remote`; `Screening(remote=...)` overrides it.
+  The check lives in `screening/calls.py`, which needs no framework. A local run's rows and
+  checks are as before, and the example still pins AUTONMI 0.1.1, which has no remote side.
+- **agentic-screening's `--remote FILE`** runs the agents remote-side: FILE is a JSON object of
+  AUTONMI's `RemoteAgents` fields, with `pipelines` as a list of `Pipeline` fields. It needs an
+  AUTONMI with remote-side agents, refuses `--runtime dragon` (run the script under `dragon -s`
+  instead), `--model` and `--think-budget`, and reads the remote side whatever the rows carry.
+  It checks the file with AUTONMI's own check of what the engine needs as it parses its flags,
+  so a wrong file fails before anything starts.
+- **agentic-screening's `--report-receipt`** (the knob `report_receipt`, off by default):
+  `report` also returns a receipt, seeded by the run's seed, the agent and the values reported,
+  and the prompt's last step asks the agent to reply with it instead of the word DONE. Dragon's
+  agent loop gives the final answer as soon as the model has the data the answer needs, and an
+  answer of DONE needs nothing from `report`: on Dragon's agents with Qwen3-8B, no agent called
+  `report` in its first turn, and 4 of 16 and 32 of 64 agents verified. With the receipt, the
+  answer needs what only `report` returns: a rerun on another GPU verified 15 of 16 and 47 of 64,
+  so part of the gain may come from the GPU. It works through the nudge, not in the first turn:
+  still no agent called `report` in its first turn, and some first answers made up a receipt of
+  their own; after the nudge nearly all agents whose first turn did not fail called `report` and
+  quoted its receipt. The model calls per agent are the same, `report` then the answer, and no
+  check reads the answer. Off, the prompt is the one earlier results used, word for word. The
+  flag works on both sides, so a local run can use the same prompt; `--remote` without it warns.
+
+### Known issues
+
+- **On Dragon's agents (Dragon 0.15), a tool request cut off before its last closing brace fails
+  its agent's turn.** Dragon's agent loop repairs a cut-off final answer, not a cut-off tool
+  request. Each such reply ran to the token limit (`max_tokens`). It was one agent of 64 in one
+  run, and 15 of 64, each at its first model call, in a second run on another GPU; why the two
+  runs differ is not known. agentic-screening's checks stay strict: the check of the model calls
+  fails and names the agent.
+
 ## 0.3.1 (2026-12-01)
 
 ### Changed

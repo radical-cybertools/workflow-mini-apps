@@ -317,6 +317,15 @@ def spectrum_sample(values, tokens: int, key: str) -> list[float]:
     return [round(float(values[round(i * step)]) + r.uniform(0.001, 0.01), 4) for i in range(n)]
 
 
+def receipt(cid: str, temperature: float, doping: float, score: float, bench: Benchmark) -> str:
+    """The receipt `report` returns with `bench.report_receipt`: six hex digits, seeded by the run's
+    seed, the agent and the values it reported, so the same report gets the same receipt and no
+    prompt gives it away."""
+    values = "/".join(repr(float(v)) for v in (temperature, doping, score))
+    r = random.Random(f"screening-receipt/{bench.seed}/{cid}/{values}")
+    return f"R-{r.getrandbits(24):06x}"
+
+
 def mcp_latency_ms(cid: str, call: int, bench: Benchmark) -> float:
     lo, hi = bench.mcp_latency_ms
     return random.Random(f"rascal-mcp/{bench.seed}/{cid}/{call}").uniform(lo, hi)

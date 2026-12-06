@@ -75,6 +75,14 @@ class Benchmark:
     a reference document of about K tokens (seeded text), and each analysis its spectrum, sampled to
     about K tokens of numbers. The fields an agent needs stay as they are, so a correct run does not
     depend on reading the padding. With 0 the results are the ones before this knob.
+
+    The report's receipt. With `report_receipt`, `report` returns a receipt beside saving the
+    report (`physics.receipt`: short, seeded by the run's seed, the agent and the values reported,
+    so no prompt gives it away), and the workflow's last step asks the agent to reply with it
+    instead of the word DONE. An agent loop that gives its final answer once it has the data the
+    answer needs, as Dragon's agents do, then has to call `report` first. The model calls are the
+    same: `report`, then the final answer. Off, the prompt and the tools' results are the ones
+    before this knob.
     """
 
     agents: int = 100
@@ -117,6 +125,8 @@ class Benchmark:
     plan_calls: int = 0
     # longer contexts: tokens of padding in each reference lookup's and analysis's result (0: none)
     tool_result_tokens: int = 0
+    # the final answer quotes a receipt that `report` returns (off: the answer is the word DONE)
+    report_receipt: bool = False
 
     def __post_init__(self) -> None:
         refused = [why for wrong, why in self._checks() if wrong]
