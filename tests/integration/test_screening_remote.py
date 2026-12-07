@@ -98,14 +98,15 @@ def test_a_remote_side_run_passes_on_autonmi_s_fields(screening):
     ok, detail = calls.model_calls(bench, rows)
     assert ok, detail
     assert detail["side"] == "remote"
-    assert detail["model_calls"] == detail["scripted"] == detail["scripted_most"]
+    assert detail["model_calls"] == detail["scripted_least"] == detail["scripted_most"]
+    assert "scripted" not in detail  # on the remote side the script gives a range, not one number
     assert detail["model_calls"] == sum(bench.model_calls_per_agent(len(r["sims"])) for r in rows)
     assert detail["turns"] == 4 and detail["turns_failed"] == detail["usage_partial"] == 0
     assert detail["prompt_tokens"] == 3600 and detail["output_tokens"] == 480
     assert detail["cached_prompt_tokens"] == 256 and detail["sessions_ended"] == 0
     assert detail["pipelines"] == {"other": 1, "qwen": 3}
     assert detail["thinking_tokens"] is None  # the engine reports none
-    assert detail["missing"] == {} and detail["examples"] == {}
+    assert detail["missing"] == detail["not_whole_numbers"] == {} and detail["examples"] == {}
 
 
 def test_the_side_is_the_rows_and_a_local_run_s_check_is_as_before(screening):
@@ -153,17 +154,46 @@ def test_a_row_without_one_of_autonmi_s_fields_fails_and_names_it(screening, fie
     ok, detail = calls.model_calls(bench, rows)
     assert not ok
     assert detail["side"] == "remote" and detail["missing"] == {field: 1}
-    assert detail["examples"]["fields missing"] == ["mat-000001"]
+    assert detail["not_whole_numbers"] == {}
+    assert detail["examples"] == {"fields missing": ["mat-000001"]}
 
 
+@pytest.mark.parametrize("field", ["model_calls", "turns_failed", "usage_partial", "output_tokens"])
 @pytest.mark.parametrize("value", [None, -1, 1.5, True, "3"])
-def test_a_count_that_is_not_a_whole_number_counts_as_missing(screening, value):
+def test_a_count_that_is_not_a_whole_number_fails_under_a_reason_of_its_own(
+    screening, field, value
+):
+    """A count that is there but is not a whole number, 0 or more, is not missing: the detail
+    names it apart. An agent whose `model_calls` is not one is not compared with its script."""
     calls, Benchmark = screening
     bench = Benchmark(agents=2)
     rows = [remote_row(bench, i) for i in range(2)]
-    rows[0]["usage_partial"] = value
+    rows[0][field] = value
     ok, detail = calls.model_calls(bench, rows)
-    assert not ok and detail["missing"] == {"usage_partial": 1}
+    assert not ok
+    assert detail["missing"] == {} and detail["not_whole_numbers"] == {field: 1}
+    assert detail["examples"] == {"fields not whole numbers": ["mat-000000"]}
+    assert detail["agents_off_script"] == 0
+
+
+def test_missing_fields_and_counts_not_whole_numbers_are_named_apart(screening):
+    """One row lacks a field, another has a count that is not a whole number, a third both: each
+    reason counts its own fields and names its own agents."""
+    calls, Benchmark = screening
+    bench = Benchmark(agents=4)
+    rows = [remote_row(bench, i) for i in range(4)]
+    del rows[0]["pipeline"]
+    rows[1]["turns"] = 0.5
+    del rows[2]["session_ended"]
+    rows[2]["prompt_tokens"] = None
+    ok, detail = calls.model_calls(bench, rows)
+    assert not ok
+    assert detail["missing"] == {"pipeline": 1, "session_ended": 1}
+    assert detail["not_whole_numbers"] == {"prompt_tokens": 1, "turns": 1}
+    assert detail["examples"] == {
+        "fields missing": ["mat-000000", "mat-000002"],
+        "fields not whole numbers": ["mat-000001", "mat-000002"],
+    }
 
 
 def test_usage_missing_or_partial_fails_even_when_the_calls_match(screening):
@@ -175,7 +205,7 @@ def test_usage_missing_or_partial_fails_even_when_the_calls_match(screening):
     rows[2]["usage_partial"] = 1
     ok, detail = calls.model_calls(bench, rows)
     assert not ok
-    assert detail["model_calls"] == detail["scripted"]  # the sum alone would pass
+    assert detail["model_calls"] == detail["scripted_least"]  # the sum alone would pass
     assert detail["usage_partial"] == 1
     assert detail["examples"] == {"usage missing or partial": ["mat-000002"]}
 
@@ -206,7 +236,7 @@ def test_wrong_keys_allow_one_call_per_agent_up_to_one_per_key(screening):
         ok, detail = calls.model_calls(bench, rows)
         got[extra] = ok
     assert got == {0: False, 1: True, 2: True, 3: False, 4: False}  # rows[1] adds one call
-    assert detail["scripted"] == script + 2 and detail["scripted_most"] == script + 3
+    assert detail["scripted_least"] == script + 2 and detail["scripted_most"] == script + 3
     assert detail["wrong_keys"] == 3 and detail["agents_with_wrong_keys"] == 2
 
 
@@ -231,7 +261,7 @@ def test_one_agent_s_wrong_keys_do_not_hide_another_s_calls_off_the_script(scree
         for row, change in zip(rows, changes):
             row.update(change)
         ok, detail = calls.model_calls(bench, rows)
-        assert detail["scripted"] <= detail["model_calls"] <= detail["scripted_most"], case
+        assert detail["scripted_least"] <= detail["model_calls"] <= detail["scripted_most"], case
         assert not ok, case
         assert detail["agents_off_script"] == 1, case
         assert detail["examples"] == {"calls off the script": ["mat-000001"]}, case
@@ -279,7 +309,7 @@ def test_calls_off_the_script_fail_on_the_remote_side(screening):
         rows = [remote_row(bench, i) for i in range(2)]
         rows[0]["model_calls"] += change
         ok, detail = calls.model_calls(bench, rows)
-        assert not ok and detail["model_calls"] == detail["scripted"] + change
+        assert not ok and detail["model_calls"] == detail["scripted_least"] + change
         assert detail["examples"] == {"calls off the script": ["mat-000000"]}
 
 
@@ -439,10 +469,30 @@ needs_remote_side = pytest.mark.skipif(
 )
 
 
-def run_remote(monkeypatch, tmp_path, engine: str, **knobs):
+RUN_TIMEOUT_S = 120
+"""How long `run_remote`'s campaign may run, clean-up included; each takes a few seconds."""
+
+STOP_TIMEOUT_S = 60
+"""How long the campaign's clean-up may take once `RUN_TIMEOUT_S` has cancelled it."""
+
+
+def run_remote(
+    monkeypatch,
+    tmp_path,
+    engine: str,
+    timeout_s: float = RUN_TIMEOUT_S,
+    stop_timeout_s: float = STOP_TIMEOUT_S,
+    **knobs,
+):
     """The screening as a campaign in this process, its populations remote-side on `engine`, a
-    factory in `screening_engine`. Returns the campaign, checked, and the engine module."""
+    factory in `screening_engine`. Returns the campaign, checked, and the engine module.
+
+    A campaign that hangs fails its test instead of hanging the run. After `timeout_s` it is
+    cancelled, its clean-up runs, and the test fails. The campaign runs on an event loop in a
+    thread of its own, so that a clean-up that hangs too, as on RHAPSODY's echo engine with a turn
+    that never ends, fails the test `stop_timeout_s` later: its thread is then left behind."""
     import asyncio
+    import threading
     from concurrent.futures import ThreadPoolExecutor
 
     monkeypatch.syspath_prepend(str(EXAMPLE))
@@ -486,7 +536,57 @@ def run_remote(monkeypatch, tmp_path, engine: str, **knobs):
             await flow.shutdown()
         return campaign
 
-    return asyncio.run(main()), screening_engine
+    took = f"the campaign on {engine} took more than {timeout_s} s"
+
+    async def within_time():
+        limit = asyncio.timeout(timeout_s)
+        try:
+            async with limit:
+                return await main()
+        except TimeoutError:
+            if limit.expired():  # not a TimeoutError of the campaign's own
+                pytest.fail(took)
+            raise
+
+    out = {}
+
+    def run():
+        try:
+            out["campaign"] = asyncio.run(within_time())
+        except BaseException as exc:  # noqa: BLE001 - raised again in the test's thread
+            out["error"] = exc
+
+    thread = threading.Thread(target=run, name=f"campaign on {engine}", daemon=True)
+    thread.start()
+    thread.join(timeout_s + stop_timeout_s)
+    if thread.is_alive():
+        pytest.fail(f"{took}, and its clean-up more than {stop_timeout_s} s")
+    if "error" in out:
+        raise out["error"]
+    return out["campaign"], screening_engine
+
+
+@needs_remote_side
+@pytest.mark.parametrize(
+    "engine, says",
+    [
+        ("stoppable_hanging_engine", "stoppable_hanging_engine took more than 2 s$"),
+        ("hanging_engine", "hanging_engine took more than 2 s, and its clean-up more than 3 s$"),
+    ],
+    ids=["clean-up-ends", "clean-up-hangs"],
+)
+def test_a_campaign_that_hangs_fails_its_test_when_its_time_is_up(
+    monkeypatch, tmp_path, engine, says
+):
+    """`run_remote`'s time limits, on an engine whose turns never end, well within AUTONMI's own
+    turn timeout: the test fails when the campaign's time is up and its clean-up has ended, or,
+    where the clean-up hangs too, when its time is up."""
+    import time
+
+    start = time.monotonic()
+    with pytest.raises(pytest.fail.Exception, match=says):
+        run_remote(monkeypatch, tmp_path, engine, timeout_s=2, stop_timeout_s=3, lookup_calls=0)
+    assert time.monotonic() - start < 30
 
 
 @needs_remote_side
@@ -498,7 +598,7 @@ def test_the_screening_passes_its_checks_on_the_remote_side(monkeypatch, tmp_pat
     checks = {c.name: c for c in campaign.checks}
     assert all(c.ok for c in checks.values()), {n: c.detail for n, c in checks.items() if not c.ok}
     detail = checks["model_calls_as_scripted"].detail
-    assert detail["side"] == "remote" and detail["model_calls"] == detail["scripted"] > 0
+    assert detail["side"] == "remote" and detail["model_calls"] == detail["scripted_least"] > 0
     assert detail["usage_partial"] == detail["turns_failed"] == 0 and detail["turns"] == 6
     assert "thinking_budget_reaches_the_model" not in checks
     (engine,) = engines.ENGINES
@@ -519,7 +619,7 @@ def test_partial_usage_fails_the_check_of_the_calls_on_the_remote_side(monkeypat
     calls = checks["model_calls_as_scripted"]
     assert not calls.ok and calls.detail["usage_partial"] == 1
     assert calls.detail["examples"] == {"usage missing or partial": ["mat-000001"]}
-    assert calls.detail["model_calls"] == calls.detail["scripted"]  # the sum alone would pass
+    assert calls.detail["model_calls"] == calls.detail["scripted_least"]  # the sum alone would pass
     assert not checks["remote_usage_complete"].ok
     assert checks["every_agent_finishes_and_verifies"].ok
 
@@ -538,8 +638,8 @@ def test_wrong_keys_stay_within_the_check_s_range_however_replies_carry_them(
     assert all(c.ok for c in checks.values()), {n: c.detail for n, c in checks.items() if not c.ok}
     detail = checks["model_calls_as_scripted"].detail
     assert detail["agents_with_wrong_keys"] == 2 and detail["wrong_keys"] == 4
-    assert detail["scripted_most"] == detail["scripted"] + 2
-    assert detail["model_calls"] == detail["scripted"] + (2 if apart else 0)
+    assert detail["scripted_most"] == detail["scripted_least"] + 2
+    assert detail["model_calls"] == detail["scripted_least"] + (2 if apart else 0)
     (made,) = engines.ENGINES
     assert max(made.steps["mat-000000"]) == (1 if apart else 2)  # tool calls in one reply
     rows = {r["agent_id"]: r for r in campaign.rows()}
@@ -786,7 +886,7 @@ def test_the_script_runs_the_screening_remote_side_and_passes_its_checks(tmp_pat
     assert all(c["ok"] for c in checks.values())
     assert "--remote without --report-receipt" not in proc.stderr
     detail = checks["model_calls_as_scripted"]["detail"]
-    assert detail["side"] == "remote" and detail["model_calls"] == detail["scripted"] > 0
+    assert detail["side"] == "remote" and detail["model_calls"] == detail["scripted_least"] > 0
     assert detail["turns"] == 12 and detail["usage_partial"] == 0
     assert {"remote_agents_stopped", "remote_usage_complete"} <= set(checks)
     assert "fleet_calls_match_the_rows" not in checks
