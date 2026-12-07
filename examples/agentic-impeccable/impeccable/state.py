@@ -107,6 +107,12 @@ class TargetState:
         return [x for x in self.cg if len(self.fg.get(x, [])) < c.max_fg_sets]
 
     def allowed(self) -> set[str]:
+        """The actions the coordinator may take now. Contract: it is asked only when no decision
+        is outstanding (the listener applies the evidence first); with one outstanding it
+        raises ``RuntimeError`` rather than return actions, or an empty set that would read as
+        ``budget_exhausted``."""
+        if self.outstanding is not None:
+            raise RuntimeError("decision outstanding")
         if self.outcome is not None:
             return set()
         c = self.cfg
@@ -228,6 +234,7 @@ class JobState:
         self.cfg = target.cfg
         self._sets: dict[str, list[float]] = {c: [] for c in self.compounds}  # dock/cg/fg values
         self._shifts: dict[str, list[float]] = {c: [] for c in self.compounds}  # S2 pose_shift
+        self._flight: dict[tuple[str, str], int] = {}  # committed calls without a result yet
 
     # ---- the executor's rules
 
@@ -245,32 +252,47 @@ class JobState:
             return
         cfg, tgt = self.cfg, self.target
         done = len(self._sets[cid])
+        fly = self._flight.get((tool, cid), 0)
         if tool == "dock":
             exh = args.get("exhaustiveness")
             if exh not in (1, 4):
                 raise Refused("exhaustiveness must be 1 or 4")
             if done == 0 and exh != 1:
-                raise Refused("exhaustiveness 4 is a re-dock: it needs a first result at 1")
+                raise Refused(
+                    "exhaustiveness 4 is a re-dock: it needs a first result, "
+                    f"and {cid} has no result yet"
+                )
+            if done == 0 and fly:
+                raise Refused(f"the first dock of {cid} is still running")
             if done > 0:
                 if exh != 4:
                     raise Refused("a re-dock runs at exhaustiveness 4")
-                if done - 1 >= cfg.max_redock:
+                if done - 1 + fly >= cfg.max_redock:
                     raise Refused(f"{cid} has reached the re-dock cap ({cfg.max_redock})")
         elif tool == "esmacs_cg":
-            if len(tgt.cg.get(cid, [])) + done >= cfg.max_cg_sets:
+            if len(tgt.cg.get(cid, [])) + done + fly >= cfg.max_cg_sets:
                 raise Refused(f"{cid} has reached the S3-CG cap ({cfg.max_cg_sets} sets)")
         elif tool == "ddmd_round":
-            if len(tgt.rounds.get(cid, [])) + len(self._shifts[cid]) >= cfg.max_s2_rounds:
+            if len(tgt.rounds.get(cid, [])) + len(self._shifts[cid]) + fly >= cfg.max_s2_rounds:
                 raise Refused(f"{cid} has reached the S2 cap ({cfg.max_s2_rounds} rounds)")
         else:
-            if len(tgt.fg.get(cid, [])) + done >= cfg.max_fg_sets:
+            if len(tgt.fg.get(cid, [])) + done + fly >= cfg.max_fg_sets:
                 raise Refused(f"{cid} has reached the S3-FG cap ({cfg.max_fg_sets} sets)")
         cost = self._cost(tool, **args)
         if not _fits(cost, tgt.budget_left):
             raise Refused(f"budget left {tgt.budget_left:g} is below the cost {cost:g}")
 
+    def commit(self, tool: str, cid: str, args: dict | None = None) -> None:
+        """A call was admitted (after ``check_tool``, before it runs): until its result is
+        applied it counts toward the per-compound caps. Budget is charged by the caller."""
+        if tool != "compound_info":
+            self._flight[(tool, cid)] = self._flight.get((tool, cid), 0) + 1
+
     def apply(self, tool: str, cid: str, result: dict) -> None:
-        """Record a task's result (only results ever enter the report)."""
+        """Record a task's result (only results ever enter the report); it ends the call's
+        time in flight."""
+        if self._flight.get((tool, cid), 0) > 0:
+            self._flight[(tool, cid)] -= 1
         if cid not in self.compounds:
             raise ValueError(f"{cid} is not in job {self.job_id}")
         key = "pose_shift" if tool == "ddmd_round" else "estimate"

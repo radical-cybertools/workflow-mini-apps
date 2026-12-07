@@ -169,3 +169,38 @@ def test_screen_exhaustion_and_charge():
 
 def test_target_end_carries_outcome():
     assert TargetEnd("budget_exhausted").outcome == "budget_exhausted"
+
+
+def test_in_flight_calls_count_toward_caps():
+    s = fresh_target()
+    j = cg_job(s, ["c000001"])
+    for _ in range(SMALL.max_cg_sets):
+        j.check_tool("esmacs_cg", "c000001")
+        j.commit("esmacs_cg", "c000001", {})
+    with pytest.raises(Refused, match="cap"):
+        j.check_tool("esmacs_cg", "c000001")
+    j.apply("esmacs_cg", "c000001", {"estimate": -9.0})
+    with pytest.raises(Refused, match="cap"):
+        j.check_tool("esmacs_cg", "c000001")
+
+
+def test_redock_waits_for_an_applied_first_result():
+    j = job("dock", ["c000001"])
+    j.check_tool("dock", "c000001", exhaustiveness=1)
+    j.commit("dock", "c000001", {"exhaustiveness": 1})
+    with pytest.raises(Refused, match="no result yet"):
+        j.check_tool("dock", "c000001", exhaustiveness=4)
+    j.apply("dock", "c000001", {"estimate": -8.4})
+    j.check_tool("dock", "c000001", exhaustiveness=4)
+    j.commit("dock", "c000001", {"exhaustiveness": 4})
+    with pytest.raises(Refused, match="cap"):
+        j.check_tool("dock", "c000001", exhaustiveness=4)
+
+
+def test_allowed_refuses_while_a_decision_is_outstanding():
+    s = fresh_target()
+    s.outstanding = "T0/d0"
+    with pytest.raises(RuntimeError, match="decision outstanding"):
+        s.allowed()
+    s.apply_screen([("c000001", -9.0)])
+    assert "screen" in s.allowed()
