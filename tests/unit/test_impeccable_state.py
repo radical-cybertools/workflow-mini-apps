@@ -204,3 +204,33 @@ def test_allowed_refuses_while_a_decision_is_outstanding():
         s.allowed()
     s.apply_screen([("c000001", -9.0)])
     assert "screen" in s.allowed()
+
+
+def test_release_frees_a_failed_first_dock():
+    j = job("dock", ["c000001"])
+    j.commit("dock", "c000001", {"exhaustiveness": 1})
+    with pytest.raises(Refused, match="still running"):
+        j.check_tool("dock", "c000001", exhaustiveness=1)
+    j.release("dock", "c000001")
+    j.check_tool("dock", "c000001", exhaustiveness=1)
+    with pytest.raises(ValueError):
+        j.release("dock", "c000001")
+
+
+def test_release_frees_a_cg_cap_slot():
+    j = cg_job(fresh_target(), ["c000001"])
+    for _ in range(SMALL.max_cg_sets):
+        j.commit("esmacs_cg", "c000001", {})
+    with pytest.raises(Refused, match="cap"):
+        j.check_tool("esmacs_cg", "c000001")
+    j.release("esmacs_cg", "c000001")
+    j.check_tool("esmacs_cg", "c000001")
+
+
+def test_report_waits_for_calls_in_flight():
+    j = job("dock", ["c000001"])
+    j.commit("dock", "c000001", {"exhaustiveness": 1})
+    with pytest.raises(Refused, match="still running"):
+        j.check_report(["c000001"])
+    j.apply("dock", "c000001", {"estimate": -8.4})
+    j.check_report(["c000001"])

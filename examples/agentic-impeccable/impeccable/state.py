@@ -288,6 +288,13 @@ class JobState:
         if tool != "compound_info":
             self._flight[(tool, cid)] = self._flight.get((tool, cid), 0) + 1
 
+    def release(self, tool: str, cid: str) -> None:
+        """A committed call failed or was cancelled: it leaves the in-flight count. The budget
+        charged at commit is not refunded."""
+        if self._flight.get((tool, cid), 0) <= 0:
+            raise ValueError(f"no {tool} call in flight for {cid}")
+        self._flight[(tool, cid)] -= 1
+
     def apply(self, tool: str, cid: str, result: dict) -> None:
         """Record a task's result (only results ever enter the report); it ends the call's
         time in flight."""
@@ -319,6 +326,9 @@ class JobState:
         return any(self._can_call(c) for c in self.compounds)
 
     def check_report(self, compounds: list[str]) -> None:
+        running = sum(self._flight.values())
+        if running:
+            raise Refused(f"wait: {running} calls are still running")
         extra = [c for c in compounds if c not in self.compounds]
         if extra:
             raise Refused(f"{', '.join(extra)} not in this job")
