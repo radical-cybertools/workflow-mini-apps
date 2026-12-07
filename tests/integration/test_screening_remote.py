@@ -490,7 +490,9 @@ def run_remote(
     A campaign that hangs fails its test instead of hanging the run. After `timeout_s` it is
     cancelled, its clean-up runs, and the test fails. The campaign runs on an event loop in a
     thread of its own, so that a clean-up that hangs too, as on RHAPSODY's echo engine with a turn
-    that never ends, fails the test `stop_timeout_s` later: its thread is then left behind."""
+    that never ends, fails the test `stop_timeout_s` later: its thread is then left behind. Off
+    the main thread AsyncFlow installs no signal handlers (it logs a warning), which these tests
+    do not use; an interrupt of the test run skips the campaign's clean-up."""
     import asyncio
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -540,13 +542,16 @@ def run_remote(
 
     async def within_time():
         limit = asyncio.timeout(timeout_s)
+        campaign = None
         try:
             async with limit:
-                return await main()
+                campaign = await main()
         except TimeoutError:
-            if limit.expired():  # not a TimeoutError of the campaign's own
-                pytest.fail(took)
-            raise
+            if not limit.expired():  # a TimeoutError of the campaign's own
+                raise
+        if limit.expired():  # also where the campaign ended without raising its cancellation
+            pytest.fail(took)
+        return campaign
 
     out = {}
 
@@ -570,8 +575,8 @@ def run_remote(
 @pytest.mark.parametrize(
     "engine, says",
     [
-        ("stoppable_hanging_engine", "stoppable_hanging_engine took more than 2 s$"),
-        ("hanging_engine", "hanging_engine took more than 2 s, and its clean-up more than 3 s$"),
+        ("stoppable_hanging_engine", "stoppable_hanging_engine took more than 5 s$"),
+        ("hanging_engine", "hanging_engine took more than 5 s, and its clean-up more than 3 s$"),
     ],
     ids=["clean-up-ends", "clean-up-hangs"],
 )
@@ -580,13 +585,18 @@ def test_a_campaign_that_hangs_fails_its_test_when_its_time_is_up(
 ):
     """`run_remote`'s time limits, on an engine whose turns never end, well within AUTONMI's own
     turn timeout: the test fails when the campaign's time is up and its clean-up has ended, or,
-    where the clean-up hangs too, when its time is up."""
+    where the clean-up hangs too, when its time is up. The campaign's 5 s leave its turns time to
+    start, as the echo engine's shutdown hangs only on a running turn."""
     import time
 
     start = time.monotonic()
     with pytest.raises(pytest.fail.Exception, match=says):
-        run_remote(monkeypatch, tmp_path, engine, timeout_s=2, stop_timeout_s=3, lookup_calls=0)
+        run_remote(monkeypatch, tmp_path, engine, timeout_s=5, stop_timeout_s=3, lookup_calls=0)
     assert time.monotonic() - start < 30
+    import screening_engine
+
+    (made,) = screening_engine.ENGINES
+    assert made.started  # the turns had started, and never ended
 
 
 @needs_remote_side
