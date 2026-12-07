@@ -30,8 +30,9 @@
   answer of DONE needs nothing from `report`, so the model there skipped it. With the receipt,
   the answer needs what only `report` returns. It works through the nudge, not in the first
   turn: most agents call `report` after the nudge and quote its receipt. The model calls per
-  agent are the same, `report` then the answer, and no check reads the answer. Off, the prompt is the one earlier results used, word for word. The
-  flag works on both sides, so a local run can use the same prompt; `--remote` without it warns.
+  agent are the same, `report` then the answer, and no check reads the answer. Off, the prompt
+  is the one earlier results used, word for word. The flag works on both sides, so a local run
+  can use the same prompt; `--remote` without it warns.
 
 ### Known issues
 
