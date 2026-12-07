@@ -70,15 +70,24 @@ def cg_set(seed: int, cid: str, k: int, cfg) -> float:
     return true_dg(seed, cid, cfg) + cfg.sigma_cg * _n(seed, cid, Stage.CG, k)
 
 
+def _decay(cfg, n: int) -> float:
+    """``pose_decay`` to the power ``n`` by repeated multiplication: ``**`` calls the platform's
+    libm ``pow``, which need not agree bit for bit across machines."""
+    d = 1.0
+    for _ in range(n):
+        d *= cfg.pose_decay
+    return d
+
+
 def ddmd_round(seed: int, cid: str, r: int, cfg) -> float:
     """The ``pose_shift`` of S2 round ``r`` (>= 1): the bias left to remove, plus noise."""
-    bias_removed = cfg.pose_bias * cfg.pose_decay ** (r - 1) * cfg.pose_decay
+    bias_removed = cfg.pose_bias * _decay(cfg, r - 1) * cfg.pose_decay
     return bias_removed + cfg.pose_noise * _n(seed, cid, Stage.S2, r)
 
 
 def fg_set(seed: int, cid: str, k: int, rounds_done: int, cfg) -> float:
     """S3-FG set ``k``: the pose bias left after ``rounds_done`` S2 rounds, plus noise."""
-    bias = cfg.pose_bias * cfg.pose_decay**rounds_done
+    bias = cfg.pose_bias * _decay(cfg, rounds_done)
     return true_dg(seed, cid, cfg) + bias + cfg.sigma_fg * _n(seed, cid, Stage.FG, k)
 
 
@@ -88,7 +97,7 @@ def mean_se(values: list[float], sigma: float) -> tuple[float, float]:
     if n == 1:
         return values[0], sigma
     mean = math.fsum(values) / n
-    var = math.fsum((x - mean) ** 2 for x in values) / (n - 1)
+    var = math.fsum((x - mean) * (x - mean) for x in values) / (n - 1)
     return mean, math.sqrt(var) / math.sqrt(n)
 
 
