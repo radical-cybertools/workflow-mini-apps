@@ -226,3 +226,36 @@ def forgetful_engine() -> ScreeningEngine:
     engine = ScreeningEngine(forget=tuple(agents))
     ENGINES.append(engine)
     return engine
+
+
+class HangingEngine(ScreeningEngine):
+    """An engine whose agents' turns never end: each waits until it is cancelled. RHAPSODY's echo
+    engine waits for its running turns as it shuts down, so a campaign on it hangs in its clean-up
+    too, unless `stoppable`: then its shutdown cancels the turns first."""
+
+    def __init__(self, stoppable: bool = False) -> None:
+        super().__init__()
+        self.stoppable = stoppable
+
+    async def _steps(self, agent, prompt: str, server) -> tuple[list[dict], int]:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def shutdown(self) -> None:
+        if self.stoppable:
+            await self.stop_agents(timeout=0)  # cancels the running turns
+        await super().shutdown()
+
+
+def hanging_engine() -> ScreeningEngine:
+    """No agent's turn ends, and the engine's shutdown waits for them."""
+    engine = HangingEngine()
+    ENGINES.append(engine)
+    return engine
+
+
+def stoppable_hanging_engine() -> ScreeningEngine:
+    """No agent's turn ends, but the engine's shutdown cancels them."""
+    engine = HangingEngine(stoppable=True)
+    ENGINES.append(engine)
+    return engine

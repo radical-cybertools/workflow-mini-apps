@@ -21,6 +21,10 @@ passed `analyze` a wrong key.
   keys cannot hide another's calls off the script. The engine reports no thinking tokens, so the
   remote side counts none.
 
+The detail of the local side gives the script's calls as `scripted`, which the calls must equal.
+That of the remote side gives the campaign's range instead, `scripted_least` to `scripted_most`:
+the sums of the agents' own ranges.
+
 Both sides count one model call per reply, and assume that each of the script's tool calls, and each
 wrong key, has a reply of its own, as the stub model's do. A model that puts two of the script's
 tool calls in one reply, or a wrong key beside one of them, makes fewer calls than the check
@@ -60,7 +64,7 @@ COUNTS: tuple[str, ...] = (
     "usage_partial",
 )
 """The remote-side fields that count, summed over an agent's turns: each a whole number, 0 or
-more."""
+more. A row where one of them is not (None too) fails the check, under `not_whole_numbers`."""
 
 EXAMPLES = 10
 """How many agents the remote-side detail names for each reason it fails."""
@@ -105,10 +109,13 @@ def _local(bench: Benchmark, rows: list[dict]) -> tuple[bool, dict]:
 
 def _remote(bench: Benchmark, rows: list[dict]) -> tuple[bool, dict]:
     """The engine's calls, from AUTONMI's remote-side fields, against the script, agent by agent.
-    The detail gives the campaign's totals: `scripted` and `scripted_most` bound the calls of the
-    whole campaign, and `agents_off_script` counts the agents whose calls are outside their own
-    range (an agent whose row lacks `model_calls` counts under `missing`)."""
+    The detail gives the campaign's totals: `scripted_least` and `scripted_most` bound the calls of
+    the whole campaign, and `agents_off_script` counts the agents whose calls are outside their own
+    range. An agent whose row lacks `model_calls` counts under `missing`, and one whose
+    `model_calls` is not a whole number under `not_whole_numbers`; neither is compared with its
+    script."""
     missing: dict[str, int] = {}
+    not_whole: dict[str, int] = {}
     examples: dict[str, list[str]] = {}
 
     def note(why: str, row: dict) -> None:
@@ -120,11 +127,15 @@ def _remote(bench: Benchmark, rows: list[dict]) -> tuple[bool, dict]:
     off = 0
     for row in rows:
         absent = [f for f in ("model_calls", *REMOTE_FIELDS) if f not in row]
-        absent += [f for f in COUNTS if f in row and not _count(row[f])]
         for f in absent:
             missing[f] = missing.get(f, 0) + 1
         if absent:
             note("fields missing", row)
+        bad = [f for f in COUNTS if f in row and not _count(row[f])]
+        for f in bad:
+            not_whole[f] = not_whole.get(f, 0) + 1
+        if bad:
+            note("fields not whole numbers", row)
         for f in COUNTS:
             if _count(row.get(f)):
                 sums[f] += row[f]
@@ -153,7 +164,7 @@ def _remote(bench: Benchmark, rows: list[dict]) -> tuple[bool, dict]:
     detail = {
         "side": "remote",
         "model_calls": calls,
-        "scripted": least,
+        "scripted_least": least,
         "scripted_most": most,
         "nudges": nudges,
         "wrong_keys": wrong_keys,
@@ -169,7 +180,8 @@ def _remote(bench: Benchmark, rows: list[dict]) -> tuple[bool, dict]:
         "pipelines": dict(sorted(pipelines.items())),
         "thinking_tokens": None,  # the engine reports none
         "missing": dict(sorted(missing.items())),
+        "not_whole_numbers": dict(sorted(not_whole.items())),
         "examples": examples,
     }
-    ok = not missing and sums["turns_failed"] == 0 and sums["usage_partial"] == 0 and not off
+    ok = not (missing or not_whole or off or sums["turns_failed"] or sums["usage_partial"])
     return ok, detail
