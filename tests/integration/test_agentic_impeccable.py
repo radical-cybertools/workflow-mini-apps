@@ -1340,8 +1340,7 @@ def test_refused_stop_and_report_reach_the_next_observation(tmp_path):
 def test_replay_of_a_fixture_run_repeats_it(tmp_path):
     """A replay of a two-target fixture run, with one target admitted at a time instead of two,
     makes the same decisions on the same evidence: the pair is valid, and the replay's run.json
-    names the live run and shares its pair id. Neither starts the reference data's server:
-    their planners never call ``compound_info``."""
+    names the live run and shares its pair id."""
     import dataclasses
 
     from impeccable.run import run_once
@@ -1356,8 +1355,68 @@ def test_replay_of_a_fixture_run_repeats_it(tmp_path):
     first, second = (json.loads((d / "run.json").read_text()) for d in (live, replay))
     assert second["replay_of"] == first["run_id"] and second["pair_id"] == first["pair_id"]
     assert second["mode"] == "replay" and second["outcomes"] == first["outcomes"]
-    assert not (live / "mcp-server.log").exists() and not (replay / "mcp-server.log").exists()
-    assert "reference" not in json.loads((live / "warmup.json").read_text())
+
+
+@needs_flowgentic
+def test_the_reference_server_is_up_before_the_run_starts(tmp_path, monkeypatch):
+    """Every run starts its reference data's MCP server before its warm-up: a fixture run and
+    its replay as a live run does, although neither planner calls ``compound_info`` (the
+    fixture's rule never does; a replay gives only committed calls, and a lookup is not one).
+    At ``RunStarted`` the server's process runs and the tool service's client is started, so
+    no lookup pays the start-up inside the measured window. warmup.json records the start-up:
+    its outcome, the launch and the service up (wall clock), both before ``RunStarted``, and
+    the seconds between them."""
+    import dataclasses
+
+    from impeccable import events, mcp_server
+    from impeccable.run import run_once
+
+    servers, up = [], {}
+    init, emit = mcp_server.ReferenceServer.__init__, events.Emitter.emit
+
+    def keep(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        servers.append(self)
+
+    def watch(self, name, **fields):
+        if name == "RunStarted":
+            up[self.ctx["mode"]] = servers[-1].up
+        return emit(self, name, **fields)
+
+    monkeypatch.setattr(mcp_server.ReferenceServer, "__init__", keep)
+    monkeypatch.setattr(events.Emitter, "emit", watch)
+    cfg = dataclasses.replace(SMALL, targets=1)
+    live, replay = tmp_path / "live", tmp_path / "replay"
+    assert run_once(cfg, "fixture", live) == 0
+    assert run_once(cfg, "replay", replay, replay_of=live) == 0
+    assert up == {"fixture": True, "replay": True}
+    for run_dir in (live, replay):
+        run, _ = load_and_validate(run_dir)
+        (started,) = events_named(run, "RunStarted")
+        ref = json.loads((run_dir / "warmup.json").read_text())["reference"]
+        assert ref["outcome"] == "ok", ref
+        assert ref["t_launch"] <= ref["t_end"] <= started["event_time"]
+        assert ref["startup_s"] == pytest.approx(ref["t_end"] - ref["t_launch"], abs=0.1)
+        assert (run_dir / "mcp-server.log").exists()
+
+
+@needs_flowgentic
+def test_a_reference_server_that_does_not_launch_is_recorded(tmp_path, monkeypatch, caplog):
+    """A reference server whose process cannot be launched does not stop the run: the launch's
+    error is logged, the warm-up's wait meets it again and records it in warmup.json (no launch
+    time), and the run goes on to its targets, whose lookups would fail with it."""
+    from impeccable import mcp_server
+
+    def fail(self):
+        raise OSError("fake: no process")
+
+    monkeypatch.setattr(mcp_server.ReferenceServer, "launch", fail)
+    code, run_dir = run_with(tmp_path, targets=1)
+    assert code == 0
+    ref = json.loads((run_dir / "warmup.json").read_text())["reference"]
+    assert ref["outcome"] == "OSError: fake: no process", ref
+    assert ref["t_launch"] is None and ref["startup_s"] is None
+    assert "did not launch" in caplog.text
 
 
 @needs_flowgentic
@@ -2385,7 +2444,7 @@ def test_live_path_against_fake_server(tmp_path, fake_openai, fixture_decisions)
         assert _decoding(body) == DECODING and body["model"] == SMALL.model
     warmup = json.loads((run_dir / "warmup.json").read_text())
     assert warmup["calls"] == {"coordinator": "ok", "executor": "ok"}
-    assert warmup["reference"] == "ok" and (run_dir / "mcp-server.log").exists()
+    assert warmup["reference"]["outcome"] == "ok" and (run_dir / "mcp-server.log").exists()
     assert_no_key(run_dir, fake_openai)
 
 
@@ -2481,6 +2540,34 @@ def test_openrouter_coordinator_against_fake_server(tmp_path, fake_openai, monke
     assert_no_key(out, fake_openai)
 
 
+SNAPSHOT = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c"
+
+
+@needs_flowgentic
+@pytest.mark.parametrize(
+    "path, kept",
+    [
+        (f"/fake/cache/hub/models--fake--Fake-Qwen-8B/snapshots/{SNAPSHOT}", SNAPSHOT),
+        ("/fake/models/Fake-Qwen-8B", "Fake-Qwen-8B"),
+    ],
+    ids=["snapshot", "directory"],
+)
+def test_versions_record_no_filesystem_path(fake_openai, path, kept):
+    """run.json's ``versions["model"]`` (``live.describe``) never holds a filesystem path: a
+    server whose model's ``root``, or ``id``, is an absolute path is recorded by the snapshot
+    hash when the path has ``snapshots/<hash>``, else by the path's last component. A root that
+    is not a path (a repository id, as ``ROOT``) stays as it is."""
+    from impeccable.live import LiveSetup, describe, read_endpoints, read_key
+
+    fake_openai.models = [{"id": MODEL, "root": path}, {"id": path, "root": ROOT}]
+    key = read_key(fake_openai.key, "--api-key-file")
+    setup = LiveSetup(read_endpoints(fake_openai.endpoints), key)
+    model = asyncio.run(describe(setup, SMALL))
+    (server,) = model["executor"]["servers"]
+    assert server["models"] == [{"id": MODEL, "root": kept}, {"id": kept, "root": ROOT}]
+    assert "/fake" not in json.dumps(model)
+
+
 @needs_flowgentic
 @pytest.mark.parametrize("bound", ["its own", "the deadline"])
 def test_a_hung_warmup_is_bounded(tmp_path, fake_openai, bound):
@@ -2517,7 +2604,7 @@ def test_a_hung_warmup_is_bounded(tmp_path, fake_openai, bound):
 @needs_flowgentic
 def test_compound_info_through_the_reference_service(tmp_path, fixture_decisions):
     """An executor's ``compound_info`` goes through Flowgentic's tool service to the reference
-    MCP server, which a fixture run starts at the first call. On a compound of its job it
+    MCP server, which the run started before its warm-up. On a compound of its job it
     answers ``compound_info_value`` for the target's seed, which the executor's next observation
     shows; it takes no decision and no budget (the run's decisions, budget in their hashes, are
     the fixture run's). On a compound not of the job it is refused, with a DecisionRejected,

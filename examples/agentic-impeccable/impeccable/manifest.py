@@ -24,7 +24,9 @@ RUN_JSON_FIELDS = {
     "versions": "dict: python, wfMiniAPI, flowgentic, rhapsody, asyncflow, and model when live "
     "(per level: on local servers {provider: local, model, servers: [{models: [{id, root?, "
     "revision?}], vllm, error?}]}; on OpenRouter {provider: openrouter, model, pinned, "
-    "allow_fallbacks}; live.describe)",
+    "allow_fallbacks}; live.describe). No filesystem path: an id or root that is an absolute "
+    "path is reduced to its snapshot hash (a path with snapshots/<hash>), else its last "
+    "component (live.unpathed)",
     "t_start": "wall time the run started",
     "outcomes": "{target: outcome}",
 }

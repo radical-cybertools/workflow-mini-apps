@@ -25,13 +25,16 @@ listener keeps it in ``model/replies.jsonl``.
 ``describe`` says what served the models, for run.json's ``versions["model"]``: per level, on
 the local servers, each server's ``GET /v1/models`` (each model's ``id``, and its ``root`` and
 ``revision`` when given) and vLLM's ``GET /version``; on OpenRouter, the model and the pinning.
+It records no filesystem path, since run directories go into an experiment's data: an ``id``
+or ``root`` that is an absolute path (vLLM's ``root`` is the path a model was loaded from) is
+reduced to what names the model, ``unpathed``.
 
 Only the standard library at the top: Flowgentic and httpx are imported where they are used,
 so the command line checks its options without them."""
 
 import asyncio
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 DESCRIBE_TIMEOUT_S = 10.0  # each of describe's requests
@@ -124,8 +127,21 @@ async def _get(client, url: str, headers: dict | None = None) -> tuple[Any, str 
         return None, type(exc).__name__
 
 
+def unpathed(name: Any) -> Any:
+    """A model's ``id`` or ``root`` without its filesystem path: an absolute path becomes its
+    snapshot hash when it has ``snapshots/<hash>`` (Hugging Face's cache), else its last
+    component; any other value (a repository id such as ``Qwen/Qwen3-8B``) stays as it is."""
+    if not isinstance(name, str) or not name.startswith("/"):
+        return name
+    parts = PurePosixPath(name).parts[1:]
+    for i in range(len(parts) - 2, -1, -1):
+        if parts[i] == "snapshots":
+            return parts[i + 1]
+    return parts[-1] if parts else ""
+
+
 async def _server(client, url: str, key: str) -> dict:
-    """What one local server reports: its models and vLLM's version."""
+    """What one local server reports: its models (``unpathed``) and vLLM's version."""
     out: dict[str, Any] = {"models": [], "vllm": None}
     errors = []
     models, error = await _get(client, f"{url}/models", {"Authorization": f"Bearer {key}"})
@@ -134,8 +150,10 @@ async def _server(client, url: str, key: str) -> dict:
     data = models.get("data") if isinstance(models, dict) else None
     for model in data if isinstance(data, list) else []:
         if isinstance(model, dict):
-            entry = {"id": model.get("id")}
+            entry = {"id": unpathed(model.get("id"))}
             entry.update({k: model[k] for k in ("root", "revision") if model.get(k)})
+            if "root" in entry:
+                entry["root"] = unpathed(entry["root"])
             out["models"].append(entry)
     version, error = await _get(client, f"{url.removesuffix('/v1')}/version")
     if error is not None:

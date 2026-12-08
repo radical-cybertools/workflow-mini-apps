@@ -15,10 +15,10 @@ A run's ``ReferenceServer`` starts one server process on a free port of 127.0.0.
 package's directory first on its ``PYTHONPATH`` and its output in the run's ``mcp-server.log``;
 runs Flowgentic's tool service (``flowgentic.tools.service.serve``) over it with a
 ``SupervisedMcpPool``, in the run's own process and event loop, on ``queue.Queue``s; and gives
-the agents' runtime a started ``ToolServiceClient``. A live run launches the process as it
-starts and its warm-up waits for the service; a fixture or replay run, whose planner never calls
-``compound_info``, starts it at its first call, if one comes (the server takes about a second to
-come up, several times a small fixture run). The model calls the tool with ``compound`` alone;
+the agents' runtime a started ``ToolServiceClient``. Every run, whatever its planner, launches
+the process as it starts, and waits for the service before its warm-up (``driver.warmup``), so
+that no lookup pays its start-up (about a second) after ``RunStarted``. The model calls the
+tool with ``compound`` alone;
 the run's check (``agents.ReferenceCheck``) adds the target's seed. Stateless HTTP with JSON
 responses, as the screening mini-app's reference server."""
 
@@ -120,13 +120,14 @@ def _env() -> dict:
 class ReferenceServer:
     """One run's reference data (``config_path``: the run's config; the server's output goes
     to ``log_path``). ``launch`` starts the server's process; ``client`` waits until it listens,
-    runs the tool service over it and returns the started ``ToolServiceClient``; ``stop`` ends
-    all three and never raises."""
+    runs the tool service over it and returns the started ``ToolServiceClient``, ``up`` from
+    then on; ``stop`` ends all three and never raises."""
 
     def __init__(self, config_path, log_path):
         self.config_path, self.log_path = Path(config_path), Path(log_path)
         self.port: int | None = None
         self.proc: subprocess.Popen | None = None
+        self.launched: tuple[float, float] | None = None  # the launch: wall and monotonic time
         self._client = None
         self._starting: asyncio.Future | None = None
         self._requests: queue.Queue = queue.Queue()
@@ -137,16 +138,23 @@ class ReferenceServer:
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}/mcp"
 
+    @property
+    def up(self) -> bool:
+        """The server's process runs and the tool service's client is started."""
+        return self._client is not None and self.proc is not None and self.proc.poll() is None
+
     def launch(self) -> None:
-        """Start the server's process on a free port, once; it comes up while the run goes
-        on."""
+        """Start the server's process on a free port, once, and note when (``launched``); it
+        comes up while the run goes on."""
         if self.proc is not None:
             return
         self.port = _free_port()
         argv = [sys.executable, "-m", f"{__package__}.mcp_server"]
         argv += ["--config", str(self.config_path), "--port", str(self.port)]
+        launched = (time.time(), time.monotonic())
         with open(self.log_path, "w") as out:
             self.proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, env=_env())
+        self.launched = launched
 
     async def client(self):
         """The started tool service client. The first call launches the server if need be and

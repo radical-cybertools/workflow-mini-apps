@@ -50,10 +50,12 @@ class FakeOpenAI:
     keeps every chat request, and ``auth`` the key each one carried (``"key"`` or
     ``"openrouter_key"``). ``keys``: both keys' values, which no file the tests read may hold.
     ``answer(level, marker, body)``, when set, gives the calls (``[(name, args)]``) for an
-    observation the decisions do not have, else the reply has no tool call."""
+    observation the decisions do not have, else the reply has no tool call. ``models``: what
+    ``GET /v1/models`` lists (each entry's ``id`` and ``root``)."""
 
     def __init__(self, directory, decisions, *, key="fake-key-5f1c", openrouter_key="fake-or-9b2e"):
         self.keys = {key: "key", openrouter_key: "openrouter_key"}
+        self.models = [{"id": MODEL, "root": ROOT}]
         self.bodies: list[dict] = []
         self.auth: list[str] = []
         self.answer = None
@@ -191,7 +193,7 @@ class FakeOpenAI:
                 if self.path == "/version":
                     self.reply(200, {"version": VLLM})
                 elif self.path == "/v1/models" and self.authorized():
-                    data = [{"id": MODEL, "object": "model", "root": ROOT, "parent": None}]
+                    data = [{**m, "object": "model", "parent": None} for m in server.models]
                     self.reply(200, {"object": "list", "data": data})
                 elif self.path != "/v1/models":
                     self.reply(404, {"error": {"message": "fake: no such path"}})
