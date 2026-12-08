@@ -210,6 +210,9 @@ def build(ctx: RunContext, fleets: dict[str, Any], flow, telemetry) -> Agents:
             compounds=list(job.compounds),
         )
 
+    # Both hosts are started (``async with``), and a started host starts each agent as it comes
+    # under Flowgentic's default stagger ("by_mode") too; ``stagger=None`` says so whatever the
+    # mode, so no wave of targets or jobs is held back.
     exec_host = AgentHost(
         None, groups={"called": cfg.executor_slots}, count_suspended=False, stagger=None
     )

@@ -3,8 +3,8 @@
 ``CommitOrder`` is the runtime's task order. Flowgentic calls its ``admit`` just before it
 submits a task or sends a ``send``, after the model's reply arrived and the call's ``prepare``
 built the task's input. ``commit`` checks the call against the funnel's rules (``state.py``),
-numbers it, appends its record to ``decisions.jsonl`` (fsynced), changes the state (budget,
-batch, the job's calls in flight, the coordinator's outstanding action) and emits
+numbers it, changes the state (budget, batch, the job's calls in flight, the coordinator's
+outstanding action), then appends its record to ``decisions.jsonl`` (fsynced) and emits
 ``DecisionCommitted``; then Flowgentic goes on. A refused call raises ``state.Refused``, after a
 ``DecisionRejected``: the model reads the reason, and nothing is numbered or recorded. The inline
 tools ``stop`` and ``report`` commit themselves through the same ``commit``.
@@ -17,11 +17,15 @@ committed a call (``r`` from 1) and the committed calls within one (``i`` from 0
 the calls are admitted, which is the reply's order (pre-flight F6).
 
 ``EvidenceListener`` is the runtime's listener. It gets a task's ``TaskRecord`` and a ``send``'s
-``AgentCallRecord`` as they end, before the agent that made the call is told: it checks a task's
-result, records it under ``results/<logical id>.json``, applies it to the state and emits
-``WorkerStarted`` and ``ResultReady`` (dated by the worker), ``TaskDone`` and
-``EvidenceUsable``; a ``send`` that ended with the job's report (``input_required``, the job's
-normal end) applies the report to the target. Failures are ``TaskFailed``. It never raises.
+``AgentCallRecord`` as they end, before the agent that made the call is told. For a task whose
+worker returned, it emits ``WorkerStarted`` and ``ResultReady`` (dated by the worker), then
+checks the result; a valid one is recorded under ``results/<logical id>.json``, applied to the
+state, and followed by ``TaskDone`` and ``EvidenceUsable``. A ``send`` that ended with the job's
+report (``input_required``, the job's normal end) applies the report to the target. Failures
+are ``TaskFailed``: ``outcome`` is Flowgentic's (``error``, ``lost``, ``cancelled``; a
+``send``'s reply status), or ``invalid`` for a result that is not the evidence its decision
+asked for; a cancelled call's ``reason`` is ``cancelled``. It never raises: its errors are
+logged and counted in ``errors``.
 
 What the events carry is the trace contract in ``metrics.py``."""
 
@@ -55,14 +59,17 @@ SERVICE_ERRORS = (
 
 def outcome_of(error: str | None, level: str) -> str:
     """A target's outcome from how one of its agents failed: ``error`` is Flowgentic's text for
-    the run's error, ``"<exception type>: <message>"``. An executor's unknown failure is
-    ``executor_failed``; a coordinator's is not a terminal outcome, so the validator calls the
-    run invalid and the error shows."""
+    the run's error, ``"<exception type>: <message>"``. A cause of the model's own gets the same
+    outcome at both levels: a reply that stays invalid (``InvalidOutput``) and an agent the model
+    never ends within ``max_model_calls`` (``ModelCallLimitExceeded``) are both
+    ``planner_invalid_output``; the model service's errors are ``planner_service_failed``. An
+    executor's other failure is ``executor_failed``; a coordinator's is not a terminal outcome,
+    so the validator calls the run invalid and the error shows."""
     name, _, said = (error or "").partition(":")
     name, said = name.strip(), said.strip()
     if name == "TargetEnd" and said:
         return said
-    if name == "InvalidOutput":
+    if name in ("InvalidOutput", "ModelCallLimitExceeded"):
         return "planner_invalid_output"
     if name == "ReplayMismatch":
         return "replay_mismatch"
@@ -70,8 +77,6 @@ def outcome_of(error: str | None, level: str) -> str:
         return "planner_service_failed"
     if level == "executor":
         return "executor_failed"
-    if name == "ModelCallLimitExceeded":
-        return "planner_invalid_output"
     return f"failed: {error}"
 
 
@@ -178,7 +183,10 @@ class RunContext:
                 return warmup_input(self.cfg, tool)
             _, target, job = self.who(agent_id)
             return task_input(self.cfg, target, job, tool, args)
-        except (KeyError, Refused, TypeError, ValueError):
+        except (KeyError, Refused, TypeError, ValueError) as exc:
+            log.warning(
+                "no input for %s's %s %s: %s: %s", agent_id, tool, args, type(exc).__name__, exc
+            )
             return None
 
     def write_result(self, lid: str, data: dict) -> None:
@@ -197,6 +205,12 @@ class RunContext:
             f.writelines(json.dumps(r, sort_keys=True) + "\n" for r in rows)
 
 
+def _stamp(at) -> bool:
+    """Is ``at`` a time as ``clock.now()`` gives it, which an event can be dated by?"""
+    kinds = {"t_mono_ns": int, "t_wall": float, "clock_domain": str, "host": str, "pid": int}
+    return isinstance(at, dict) and all(isinstance(at.get(k), t) for k, t in kinds.items())
+
+
 def _child(did: str, tool: str) -> str:
     if tool == "screen":
         return f"{did}/ml1"
@@ -207,10 +221,12 @@ def _child(did: str, tool: str) -> str:
 
 class CommitOrder:
     """The runtime's task order: every task call and ``send`` is committed in ``admit``. See
-    the module's docstring."""
+    the module's docstring. ``errors`` counts the checked calls it could not commit (logged,
+    refused): the state could not take one, or its record could not be written."""
 
     def __init__(self, ctx: RunContext):
         self.ctx = ctx
+        self.errors = 0
 
     async def admit(self, info) -> None:
         """Commit the call (``commit``), or raise ``Refused``. A warm-up task commits nothing; a
@@ -236,10 +252,13 @@ class CommitOrder:
         key: str | None = None,
         inp: dict | None = None,
     ) -> dict:
-        """Check, number, record and apply one call of ``agent_id``'s latest reply; return its
+        """Check, number, apply and record one call of ``agent_id``'s latest reply; return its
         decision record. ``key``: the runtime's key of the call (an inline tool's is made from
         its reply); ``inp``: a task call's prepared keywords, whose ``inp`` is checked against
-        the input the state gives now."""
+        the input the state gives now. The state takes the call before its record is written,
+        so ``decisions.jsonl`` never holds a decision the state did not take; a call it could
+        not take, or whose record could not be written, is refused (``DecisionRejected``) and
+        counted in ``errors``."""
         ctx = self.ctx
         level, target, job = ctx.who(agent_id)
         agent = f"T{target.t}" if job is None else job.job_id
@@ -263,27 +282,34 @@ class CommitOrder:
             n = ctx.replies.setdefault(job.job_id, _Replies())
             r, i = (n.r, n.index + 1) if n.seq == rc.seq else (n.r + 1, 0)
             did = f"{agent}/r{r}.{i}"
-        at = clock.now()
-        rec = {
-            "decision_id": did,
-            "target": f"T{target.t}",
-            "level": level,
-            "agent": agent,
-            "reply": r,
-            "index": i,
-            "tool": tool,
-            "args": dict(args),
-            "evidence_ids": list(rc.evidence_ids),
-            "obs_hash": rc.obs_hash,
-            "key": key,
-            "attempt": rc.attempt,
-            "t_mono_ns": at["t_mono_ns"],
-            "t_wall": at["t_wall"],
-            "clock_domain": at["clock_domain"],
-        }
-        ctx.log.append(rec)
+        try:
+            stage, compounds = self._apply(level, target, job, did, tool, args, key, rc)
+            at = clock.now()
+            rec = {
+                "decision_id": did,
+                "target": f"T{target.t}",
+                "level": level,
+                "agent": agent,
+                "reply": r,
+                "index": i,
+                "tool": tool,
+                "args": dict(args),
+                "evidence_ids": list(rc.evidence_ids),
+                "obs_hash": rc.obs_hash,
+                "key": key,
+                "attempt": rc.attempt,
+                "t_mono_ns": at["t_mono_ns"],
+                "t_wall": at["t_wall"],
+                "clock_domain": at["clock_domain"],
+            }
+            ctx.log.append(rec)
+        except Exception as exc:
+            self.errors += 1
+            log.exception("%s's %s %s was checked but not committed", agent, tool, args)
+            reason = f"not committed: {type(exc).__name__}: {exc}"
+            self.rejected(level, agent, tool, reason, rc, call_id)
+            raise Refused(reason) from exc
         ctx.records[key] = rec
-        stage, compounds = self._apply(level, target, job, did, tool, args, key, rc)
         ctx.emit(
             "DecisionCommitted",
             at=at,
@@ -338,22 +364,30 @@ class CommitOrder:
                 raise Refused(f"the input of this {tool} call is out of date: call it again")
 
     def _apply(self, level, target, job, did, tool, args, key, rc) -> tuple[str, list]:
-        """The state changes of a committed call; its stage and compounds, for the event."""
+        """The state changes of a committed call; its stage and compounds, for the event. What
+        can fail (the charge, a new job) comes before anything changes, so a call the state
+        cannot take changes nothing."""
         ctx = self.ctx
         if level == "coordinator":
-            target.decisions += 1
             if tool == "screen":
+                target.charge(chem.cost("ml1", ctx.cfg))
+                target.decisions += 1
                 target.outstanding = did
                 target.next_batch += 1
-                target.charge(chem.cost("ml1", ctx.cfg))
                 return "ml1", []
             if tool == "send":
                 stage, cids = args["agent_id"], send_compounds(args)
+                new = JobState(did, target, stage, cids)
+                target.decisions += 1
                 target.outstanding = did
-                ctx.jobs[did] = JobState(did, target, stage, cids)
+                ctx.jobs[did] = new
                 ctx.job_by_key[key] = did
                 return stage, cids
+            target.decisions += 1
             return "", [args["lead"]]
+        cid, extra = args.get("compound"), {k: v for k, v in args.items() if k != "compound"}
+        if tool != "report":
+            target.charge(job._cost(tool, **extra))
         n = ctx.replies[job.job_id]
         if n.seq != rc.seq:
             n.seq, n.r, n.index, n.compounds = rc.seq, n.r + 1, 0, set()
@@ -361,9 +395,7 @@ class CommitOrder:
             n.index += 1
         if tool == "report":
             return job.stage, list(args["compounds"])
-        cid, extra = args["compound"], {k: v for k, v in args.items() if k != "compound"}
         n.compounds.add(cid)
-        target.charge(job._cost(tool, **extra))
         job.commit(tool, cid, extra)
         return job.stage, [cid]
 
@@ -430,15 +462,17 @@ class EvidenceListener:
             "attempt": record.attempt,
         }
         inp = (info.kwargs or {}).get("inp") or {}
-        if record.outcome == "ok":
+        outcome = record.outcome
+        if outcome == "ok":
+            self._worker_ran(who, record.value)
             why = self._invalid(rec, target, inp, record.value)
             if why is None:
                 self._deliver(rec, target, job, lid, who, inp, record)
                 return
-            reason = f"invalid result: {why}"
+            reason, outcome = f"invalid result: {why}", "invalid"
         else:
-            reason = "cancelled" if record.outcome == "cancelled" else record.error or "failed"
-        ctx.emit("TaskFailed", reason=reason, outcome=record.outcome, **who)
+            reason = "cancelled" if outcome == "cancelled" else record.error or "failed"
+        ctx.emit("TaskFailed", reason=reason, outcome=outcome, **who)
         if job is not None:
             job.release(tool, rec["args"]["compound"])
         if record.outcome != "cancelled" and target.outcome is None:
@@ -462,11 +496,24 @@ class EvidenceListener:
             return "its parents are not its decision's evidence"
         return None
 
+    def _worker_ran(self, who: dict, out) -> None:
+        """The worker's ``WorkerStarted`` and ``ResultReady``, dated by the worker, whenever it
+        returned its stamps: before the result is judged, so an invalid result has them too."""
+        if not isinstance(out, dict) or not all(_stamp(out.get(k)) for k in ("started", "ready")):
+            return
+        h = out.get("payload_hash")
+        self.ctx.emit("WorkerStarted", at=out["started"], actor="worker", **who)
+        self.ctx.emit(
+            "ResultReady",
+            at=out["ready"],
+            actor="worker",
+            payload_hash=h if isinstance(h, str) else "",
+            **who,
+        )
+
     def _deliver(self, rec, target, job, lid, who, inp, record) -> None:
         ctx, out = self.ctx, record.value
         h = out["payload_hash"]
-        ctx.emit("WorkerStarted", at=out["started"], actor="worker", **who)
-        ctx.emit("ResultReady", at=out["ready"], actor="worker", payload_hash=h, **who)
         ctx.write_result(lid, {"input": inp, "output": out})
         if job is None:
             top = [(cid, est) for cid, est in out["value"]["top"]]
@@ -494,6 +541,8 @@ class EvidenceListener:
             if digest(job.finish(evidence=(lid, h))) != h:
                 log.error("the report of %s changed after it was recorded", did)
             ctx.emit("EvidenceUsable", logical_task_id=lid, payload_hash=h, **who)
+        elif record.outcome == "canceled":  # stopped from outside: whoever stopped it ends it
+            ctx.emit("TaskFailed", logical_task_id=did, reason="cancelled", **who)
         else:
             if target.outcome is None:
                 said = record.reply.text if record.reply is not None else record.outcome

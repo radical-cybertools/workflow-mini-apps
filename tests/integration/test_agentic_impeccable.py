@@ -1323,8 +1323,8 @@ def test_refused_stop_and_report_reach_the_next_observation(tmp_path):
     assert stop.agent == "T0" and report.agent == "T0/d1"
     assert 'Refused: stop {"lead": "c000000"}: c000000 is not confirmed' in stop.after
     assert "Refused: report" in report.after and "no result yet for" in report.after
-    rejected = {(e["level"], e["action"]) for e in events_named(run, "DecisionRejected")}
-    assert rejected == {("coordinator", "stop"), ("executor", "report")}
+    rejected = sorted((e["level"], e["action"]) for e in events_named(run, "DecisionRejected"))
+    assert rejected == [("coordinator", "stop"), ("executor", "report")]
     first = next(r for r in run.decisions if r["agent"] == "T0")
     assert (first["decision_id"], first["tool"]) == ("T0/d0", "screen")
     first = next(r for r in run.decisions if r["agent"] == "T0/d1")
@@ -1368,3 +1368,244 @@ def test_run_refuses_a_live_planner_and_a_used_run_dir(tmp_path, capsys):
     (run_dir / "run.json").write_text("{}")
     assert run_once(SMALL, "fixture", run_dir) == 2
     assert sorted(p.name for p in run_dir.iterdir()) == ["run.json"]
+
+
+# ---- failures, with the fixture planner
+
+
+def test_outcome_of_maps_the_model_call_limit_alike_at_both_levels():
+    """An agent whose model never ends it within ``max_model_calls`` is the planner's failure at
+    either level, as a reply that stays invalid is."""
+    from impeccable.commit import outcome_of
+
+    said = "ModelCallLimitExceeded: agent T0/d1 needs more than 60 model calls"
+    assert outcome_of(said, "coordinator") == "planner_invalid_output"
+    assert outcome_of(said, "executor") == "planner_invalid_output"
+
+
+def committed_send(tmp_path, emit):
+    """A run context whose T0 has committed the ``send`` T0/d1 (a dock job), runtime key
+    ``send-key``."""
+    from impeccable.commit import RunContext
+
+    ctx = RunContext.create(SMALL, tmp_path, emit)
+    target = ctx.targets["T0"]
+    ctx.jobs["T0/d1"] = JobState("T0/d1", target, "dock", ["c000001", "c000002"])
+    ctx.job_by_key["send-key"] = "T0/d1"
+    return ctx, target
+
+
+def send_record(outcome, text=None):
+    """An ``AgentCallRecord`` for that ``send``, as the runtime's listener gets it."""
+    from types import SimpleNamespace
+
+    info = SimpleNamespace(tool="send", key="send-key", agent_id="T0", call_id="c1", kwargs={})
+    reply = SimpleNamespace(status=outcome, text=text) if text is not None else None
+    return SimpleNamespace(callee="dock", hops=0, info=info, outcome=outcome, reply=reply)
+
+
+def test_a_cancelled_send_is_cancelled_not_an_executor_failure(tmp_path):
+    """A ``send`` stopped from outside (Flowgentic's ``canceled``, with no reply) is a
+    ``TaskFailed`` with ``reason="cancelled"`` (F35) for the job; the target's outcome is left
+    to whoever ended it."""
+    from impeccable.commit import EvidenceListener
+
+    emit = Recorder()
+    ctx, target = committed_send(tmp_path, emit)
+    listener = EvidenceListener(ctx)
+    listener(send_record("canceled"))
+    assert listener.errors == 0
+    (failed,) = emit.named("TaskFailed")
+    assert (failed["decision_id"], failed["logical_task_id"]) == ("T0/d1", "T0/d1")
+    assert failed["reason"] == "cancelled" and failed["outcome"] == "canceled"
+    assert target.outcome is None
+
+
+def test_a_send_that_failed_on_the_model_call_limit_ends_the_target(tmp_path):
+    """The job's run failed because its model needed too many calls: the target ends
+    ``planner_invalid_output``, and the ``send``'s ``TaskFailed`` says so."""
+    from impeccable.commit import EvidenceListener
+
+    emit = Recorder()
+    ctx, target = committed_send(tmp_path, emit)
+    said = "ModelCallLimitExceeded: agent dock:1 needs more than 2 model calls"
+    EvidenceListener(ctx)(send_record("failed", said))
+    (failed,) = emit.named("TaskFailed")
+    assert target.outcome == failed["reason"] == "planner_invalid_output"
+
+
+def test_a_prepare_that_cannot_build_the_input_is_logged(tmp_path, caplog):
+    from impeccable.commit import RunContext
+
+    ctx = RunContext.create(SMALL, tmp_path, Recorder())
+    assert ctx.prepared("nobody", "dock", {"compound": "c000001", "exhaustiveness": 1}) is None
+    (warning,) = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert "nobody" in warning.getMessage() and "dock" in warning.getMessage()
+
+
+def breaking_first_dock(how):
+    """A task function for every task tool: the run's first dock after the warm-up's (the
+    warm-up's tasks run first) fails as ``how`` says (``error``: the worker raises;
+    ``invalid``: its output carries another payload hash); every other call is ``run_tool``'s.
+    ``broken`` keeps the broken call's input and output."""
+    from impeccable.workers import run_tool
+
+    lock, docks, broken = threading.Lock(), [], {}
+
+    def run(inp):
+        with lock:
+            docks.extend([inp] if inp["tool"] == "dock" else [])
+            first = not broken and len(docks) == 2 and docks[-1] is inp
+            if first:
+                broken["input"] = inp
+        if first and how == "error":
+            raise RuntimeError("the worker's node went away")
+        out = run_tool(inp)
+        if first:
+            out = broken["output"] = dict(out, payload_hash="sha256:" + "0" * 64)
+        return out
+
+    run.broken = broken
+    return run
+
+
+@needs_flowgentic
+@pytest.mark.parametrize("how", ["error", "invalid"])
+def test_a_failed_worker_ends_its_target_worker_failed(tmp_path, monkeypatch, how):
+    """A dock whose worker raised, or returned a result that is not the evidence its decision
+    asked for, is a ``TaskFailed``; the target ends ``worker_failed``, and its job's ``send``
+    fails with that reason. A worker that returned has its ``WorkerStarted`` and
+    ``ResultReady``, dated by the worker, before the ``TaskFailed`` (outcome ``invalid``)."""
+    import impeccable.agents as agents
+    from impeccable.run import PASSING
+
+    broken = breaking_first_dock(how)
+    monkeypatch.setattr(agents, "run_tool", broken)
+    code, run_dir = run_with(tmp_path, targets=1)
+    run, verdict = load_and_validate(run_dir)
+    assert code == 0 and verdict.outcome in PASSING, verdict.reasons
+    assert run.manifest["outcomes"] == {"T0": "worker_failed"}
+    (failed,) = [e for e in events_named(run, "TaskFailed") if e["action"] == "dock"]
+    lid = failed["logical_task_id"]
+    assert run.results.get(lid) is None
+    for name in ("TaskDone", "EvidenceUsable"):
+        assert not [e for e in events_named(run, name) if e["logical_task_id"] == lid]
+    (send,) = [e for e in events_named(run, "TaskFailed") if e["action"] == "send"]
+    assert (send["logical_task_id"], send["reason"]) == ("T0/d1", "worker_failed")
+    started = [e for e in events_named(run, "WorkerStarted") if e["logical_task_id"] == lid]
+    ready = [e for e in events_named(run, "ResultReady") if e["logical_task_id"] == lid]
+    if how == "error":
+        assert failed["outcome"] == "error" and "the worker's node went away" in failed["reason"]
+        assert started == [] and ready == []
+        return
+    out = broken.broken["output"]
+    assert failed["outcome"] == "invalid"
+    assert failed["reason"] == "invalid result: its payload hash is not its value's"
+    assert [e["t_mono_ns"] for e in started] == [out["started"]["t_mono_ns"]]
+    assert [(e["t_mono_ns"], e["payload_hash"]) for e in ready] == [
+        (out["ready"]["t_mono_ns"], out["payload_hash"])
+    ]
+    assert started[0]["task_id"] == ready[0]["task_id"] == failed["task_id"]
+
+
+@needs_flowgentic
+def test_an_executor_that_fails_ends_its_target(tmp_path):
+    """An executor model that answers its job with text only fails the job's run: the target
+    ends ``planner_invalid_output`` and the ``send`` is a ``TaskFailed`` for the job."""
+    executor = fixture_fleet_with(TextOnlyFor("T0/d1"))
+    code, run_dir = run_with(tmp_path, targets=1, executor=executor)
+    run, verdict = load_and_validate(run_dir)
+    assert code == 0 and verdict.outcome == "valid, metric unavailable", verdict.reasons
+    assert run.manifest["outcomes"] == {"T0": "planner_invalid_output"}
+    (failed,) = events_named(run, "TaskFailed")
+    assert (failed["decision_id"], failed["logical_task_id"]) == ("T0/d1", "T0/d1")
+    assert failed["reason"] == "planner_invalid_output"
+
+
+@needs_flowgentic
+def test_the_model_call_limit_ends_the_target_planner_invalid_output(tmp_path):
+    """With two model calls per agent the dock job cannot report: its run fails on the limit,
+    and the target ends ``planner_invalid_output``, as it would for the coordinator."""
+    from impeccable.run import PASSING
+
+    code, run_dir = run_with(tmp_path, targets=1, max_model_calls=2)
+    run, verdict = load_and_validate(run_dir)
+    assert code == 0 and verdict.outcome in PASSING, verdict.reasons
+    assert run.manifest["outcomes"] == {"T0": "planner_invalid_output"}
+    (failed,) = [e for e in events_named(run, "TaskFailed") if e["action"] == "send"]
+    assert failed["reason"] == "planner_invalid_output"
+
+
+@needs_flowgentic
+@pytest.mark.parametrize(
+    "where", ["commit.EvidenceListener._warmup", "transports.FleetListener._keep"]
+)
+def test_a_listener_error_fails_the_run(tmp_path, monkeypatch, caplog, where):
+    """A listener that failed once (logged, counted, never raised) leaves the run's records in
+    doubt: ``run_once`` says so and exits 1."""
+    import importlib
+
+    module, owner, name = where.split(".")
+    cls = getattr(importlib.import_module(f"impeccable.{module}"), owner)
+    real, calls = getattr(cls, name), []
+
+    def once(self, *args, **kwargs):
+        calls.append(name)
+        if len(calls) == 1:
+            raise RuntimeError("a listener's bug")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(cls, name, once)
+    code, _ = run_with(tmp_path, targets=1)
+    assert code == 1
+    assert "1 listener error" in caplog.text
+
+
+@needs_flowgentic
+def test_a_decision_the_state_cannot_take_is_not_recorded(tmp_path, monkeypatch):
+    """A call whose state change fails is refused before it is recorded: no record, no
+    ``DecisionCommitted``, no number; the agent reads the refusal and goes on, and the run
+    exits 1 for the error."""
+    from impeccable.state import TargetState
+
+    real, calls = TargetState.charge, []
+
+    def charge(self, amount):
+        calls.append(amount)
+        if len(calls) == 3:  # the screen, a dock, then this dock
+            raise ValueError("the state could not take it")
+        return real(self, amount)
+
+    monkeypatch.setattr(TargetState, "charge", charge)
+    code, run_dir = run_with(tmp_path, targets=1)
+    run, verdict = load_and_validate(run_dir)
+    assert code == 1
+    assert verdict.outcome == "valid", verdict.reasons
+    assert run.manifest["outcomes"] == {"T0": "stopped_lead"}
+    committed = [e["decision_id"] for e in events_named(run, "DecisionCommitted")]
+    assert committed == [r["decision_id"] for r in run.decisions]
+    (rejected,) = events_named(run, "DecisionRejected")
+    assert rejected["action"] == "dock" and "the state could not take it" in rejected["reason"]
+
+
+@needs_flowgentic
+def test_warmup_task_failures_are_logged(tmp_path, monkeypatch, caplog):
+    """A warm-up task that fails is logged, one warning each, and the run goes on."""
+    import impeccable.agents as agents
+    from impeccable.workers import run_tool
+
+    calls = []
+
+    def cold(inp):
+        calls.append(inp["tool"])
+        if len(calls) <= len(agents.TASKS):  # the warm-up's tasks run first
+            raise RuntimeError("cold node")
+        return run_tool(inp)
+
+    monkeypatch.setattr(agents, "run_tool", cold)
+    code, run_dir = run_with(tmp_path, targets=1)
+    assert code == 0
+    warned = [r for r in caplog.records if "warm-up task" in r.getMessage()]
+    assert len(warned) == len(agents.TASKS) and all("cold node" in r.getMessage() for r in warned)
+    tasks = json.loads((run_dir / "warmup.json").read_text())["tasks"]
+    assert [t["outcome"] for t in tasks] == ["error"] * len(agents.TASKS)

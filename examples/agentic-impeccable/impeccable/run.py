@@ -30,7 +30,14 @@ coordinator's own failure (``commit.outcome_of``: ``TargetEnd`` from ``trim``,
 The planners: each level's fleet comes from a maker ``(level, ctx) -> PlannerFleet``.
 ``fixture`` and ``replay`` have defaults (``fixture_fleet``; ``replay_fleet`` over the live
 run's ``decisions.jsonl``); a ``live`` run needs both makers. A replay's ``run.json`` names the
-live run by its ``run_id`` in ``replay_of`` and copies its ``pair_id``."""
+live run by its ``run_id`` in ``replay_of`` and copies its ``pair_id``.
+
+OpenTelemetry is off by default. With ``otel`` (``run --otel DIR``, ``flowgentic[otlp]``),
+Flowgentic writes its spans and metrics into DIR (``spans.jsonl``, ``metrics.jsonl``) and also
+exports them over the network, OTLP/HTTP, to the collector OpenTelemetry's environment variables
+name (``OTEL_EXPORTER_OTLP_ENDPOINT`` and the per-signal ones), else ``http://localhost:4318``.
+Without a collector each export fails and is dropped, and the shutdown at the end of the run can
+wait about twice the export timeout (``OTEL_EXPORTER_OTLP_TIMEOUT``, 10 s by default)."""
 
 import asyncio
 import dataclasses
@@ -76,14 +83,16 @@ def run_once(
     otel=None,
 ) -> int:
     """Run ``cfg``'s targets once into ``run_dir``; the exit code: MiniApp's exit hint (0 when
-    the validator passes and the telemetry is complete), 1 when the run failed, 2 when it is
-    refused (``run_dir`` holds a run already, or a live run without fleet makers). An error of a
-    fleet maker, or of building the agents, is raised, after the engine is shut down.
+    the validator passes and the telemetry is complete), 1 when the run failed or one of its
+    hooks did (a listener's error, a checked call not committed: logged with their count), 2
+    when it is refused (``run_dir`` holds a run already, or a live run without fleet makers). An
+    error of a fleet maker, or of building the agents, is raised, after the engine is shut down.
 
     ``mode``: ``fixture``, ``live`` or ``replay`` (with ``replay_of``, the live run's directory).
     ``admit`` replaces ``cfg.admit``. ``coordinator`` and ``executor``: the levels' fleet makers,
     each ``(level, ctx) -> PlannerFleet``, by default the mode's. ``label``: run.json's.
-    ``otel``: a directory for Flowgentic's OpenTelemetry files (``flowgentic[otlp]``)."""
+    ``otel``: a directory for Flowgentic's OpenTelemetry files (``flowgentic[otlp]``); it also
+    exports over OTLP/HTTP (the module's docstring)."""
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}; use one of {list(MODES)}")
     if admit is not None:
@@ -147,8 +156,9 @@ def _write_config(cfg: Config, path: Path) -> None:
 
 
 def _configure_otel(directory, run_id: str):
-    """Flowgentic's OpenTelemetry export into ``directory``, every agent sampled (pre-flight
-    F15); once per process, as Flowgentic allows."""
+    """Flowgentic's OpenTelemetry export into ``directory``, and over OTLP/HTTP to the
+    environment's collector or ``localhost:4318`` (the module's docstring), every agent sampled
+    (pre-flight F15); once per process, as Flowgentic allows."""
     global _otel
     if _otel is not None:
         log.warning("OpenTelemetry is configured once per process: no export for this run")
@@ -276,7 +286,25 @@ async def _run(cfg: Config, mode: str, run_dir: Path, ids: dict, makers, label) 
     )
     if verdicts and verdicts[-1].outcome not in PASSING:
         print("\n".join(verdicts[-1].reasons), file=sys.stderr)
-    return 1 if failed else report.exit_hint
+    return 1 if _errors(agents) or failed else report.exit_hint
+
+
+def _errors(agents) -> int:
+    """The hooks' errors, each already logged where it happened: the listeners' (a record they
+    failed on, so the run's records may be incomplete) and the order's (a checked call it could
+    not commit). Any of them fails the run."""
+    fleets = sum(fleet.listener.errors for fleet in agents.fleets.values())
+    listeners = agents.listener.errors + fleets
+    if listeners:
+        log.error(
+            "%d listener error(s) (evidence %d, fleets %d): the run's records may be incomplete",
+            listeners,
+            agents.listener.errors,
+            fleets,
+        )
+    if agents.order.errors:
+        log.error("%d checked call(s) could not be committed", agents.order.errors)
+    return listeners + agents.order.errors
 
 
 async def _warmup(ctx: RunContext, agents) -> None:
@@ -290,7 +318,10 @@ async def _warmup(ctx: RunContext, agents) -> None:
         )
         for name, tool in agents.tasks.items()
     ]
-    await asyncio.gather(*jobs, return_exceptions=True)
+    ended = await asyncio.gather(*jobs, return_exceptions=True)
+    for name, out in zip(agents.tasks, ended, strict=True):
+        if isinstance(out, BaseException):  # its purpose is latency: the run goes on
+            log.warning("the %s warm-up task failed: %s: %s", name, type(out).__name__, out)
     said = {}
     for level, fleet in agents.fleets.items():
         messages = [

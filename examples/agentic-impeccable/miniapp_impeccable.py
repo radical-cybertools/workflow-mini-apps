@@ -13,11 +13,16 @@ telemetry and verifies the run, with the mini-app's validator (`impeccable/valid
 MiniApp's check. Its run directory is described in `impeccable/run.py`.
 
 Exit status: 0 when the validator passes and the telemetry is complete; else MiniApp's exit hint
-(3: telemetry incomplete, 4: a check failed); 1 when the run itself failed; 2 for a command it
-refuses.
+(3: telemetry incomplete, 4: a check failed); 1 when the run itself failed, or a listener or
+the commitment failed (logged); 2 for a command it refuses.
 
 The fixture planner (`--planner fixture`) answers both levels with the design's rules, on a
 laptop, with no model. The live planner is not wired into this command yet.
+
+`--otel DIR` (off by default) writes Flowgentic's OpenTelemetry spans and metrics into DIR and
+also sends them over the network: OTLP/HTTP to the collector OpenTelemetry's environment
+variables name (`OTEL_EXPORTER_OTLP_ENDPOINT`), else `http://localhost:4318`. Without a
+collector the exports are dropped, and the run's end can wait about twice the export timeout.
 """
 
 import argparse
@@ -67,8 +72,10 @@ def parse(argv=None) -> argparse.Namespace:
     r.add_argument(
         "--otel",
         metavar="DIR",
-        help="also write Flowgentic's OpenTelemetry spans and metrics into DIR "
-        "(needs flowgentic[otlp]; off by default)",
+        help="also write Flowgentic's OpenTelemetry spans and metrics into DIR, and export them "
+        "over the network (OTLP/HTTP to the OTEL_EXPORTER_OTLP_* collector, else "
+        "localhost:4318; without one the run's end can wait about 2 x the export timeout); "
+        "needs flowgentic[otlp]; off by default",
     )
     return p.parse_args(argv)
 
