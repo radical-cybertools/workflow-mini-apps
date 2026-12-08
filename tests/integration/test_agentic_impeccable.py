@@ -2142,30 +2142,15 @@ def test_deadline_outcome(tmp_path, cut_live):
     assert v.outcome in PASSING, v.reasons
 
 
-@needs_flowgentic
-@pytest.mark.parametrize("signame", ["SIGINT", "SIGTERM"])
-def test_an_interrupted_run_has_not_ended(tmp_path, signame):
-    """A run stopped from outside is not finished: SIGINT (what the block runner sends at its
-    limit) or SIGTERM while T0's docks run makes the run cancel its targets (T0 ends
-    ``interrupted``; T1, waiting for admission, never starts), shut the engine and the telemetry
-    down, keep what it wrote, and exit 128 + the signal's number without marking run.json
-    ``ended``. AsyncFlow's engine takes SIGTERM too, so Python's default (end the process at
-    once) does not apply. ``--skip-complete`` then sets the run aside and runs afresh."""
-    import signal
+def stopped_while_docking(script, run_dir, sig) -> tuple[int, str]:
+    """``script run`` (``miniapp_impeccable.py``'s command line) on small.yaml's first two
+    targets, one admitted at a time, T0's docks held 3 s, in a process of its own, sent ``sig``
+    once T0's first dock is committed: its exit status and its output."""
     import subprocess
-    import time
 
-    from impeccable.metrics import load_run
-    from impeccable.run import INTERRUPTED
-    from impeccable.validate import validate_run
-
-    sig = signal.Signals[signame]
-
-    run_dir = tmp_path / "run"
-    script = EXAMPLE / "miniapp_impeccable.py"
     argv = [sys.executable, str(script), "run", "--config", SMALL_PATH, "--targets", "2"]
     argv += ["--admit", "1", "--delay", "dock:T0:3", "--run-dir", str(run_dir)]
-    log = tmp_path / "run.log"
+    log = run_dir.with_name(f"{run_dir.name}.log")
     with log.open("w") as out:
         proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT)
         try:
@@ -2179,7 +2164,28 @@ def test_an_interrupted_run_has_not_ended(tmp_path, signame):
         finally:
             if proc.poll() is None:
                 proc.kill()
-    said = log.read_text()
+    return code, log.read_text()
+
+
+@needs_flowgentic
+@pytest.mark.parametrize("signame", ["SIGINT", "SIGTERM"])
+def test_an_interrupted_run_has_not_ended(tmp_path, signame):
+    """A run stopped from outside is not finished: SIGINT (what the block runner sends at its
+    limit) or SIGTERM while T0's docks run makes the run cancel its targets (T0 ends
+    ``interrupted``; T1, waiting for admission, never starts), shut the engine and the telemetry
+    down, keep what it wrote, and exit 128 + the signal's number without marking run.json
+    ``ended``. AsyncFlow's engine takes SIGTERM too, so Python's default (end the process at
+    once) does not apply. ``--skip-complete`` then sets the run aside and runs afresh."""
+    import signal
+
+    from impeccable.metrics import load_run
+    from impeccable.run import INTERRUPTED
+    from impeccable.validate import validate_run
+
+    sig = signal.Signals[signame]
+
+    run_dir = tmp_path / "run"
+    code, said = stopped_while_docking(EXAMPLE / "miniapp_impeccable.py", run_dir, sig)
     assert code == 128 + sig, said
     run = load_run(run_dir)
     assert "ended" not in run.manifest and validate_run(run_dir).outcome == "incomplete"
@@ -2193,6 +2199,187 @@ def test_an_interrupted_run_has_not_ended(tmp_path, signame):
     fixture_run(run_dir, targets=2, extra=["--skip-complete"])
     assert "ended" not in json.loads((tmp_path / "run.cut-1" / "run.json").read_text())
     assert validate_run(run_dir).outcome == "valid"
+
+
+# miniapp_impeccable.py's command line on a backend that installs its own handlers of the run's
+# stop signals when it is built and when it is first given tasks (a RHAPSODY backend that was not
+# started before starts then), as a runtime might.
+GRABBING = """
+import signal
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+sys.path.insert(0, {example!r})
+import miniapp_impeccable
+from impeccable import run
+from rhapsody.backends import ConcurrentExecutionBackend
+
+
+def taken(signum, frame):
+    print(f"the backend took {{signal.Signals(signum).name}}", flush=True)
+
+
+def take_the_signals():
+    for signum in run.STOP_SIGNALS:
+        signal.signal(signum, taken)
+
+
+class Grabbing(ConcurrentExecutionBackend):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        take_the_signals()
+        self.given = False
+
+    async def submit_tasks(self, tasks):
+        if not self.given:
+            self.given = True
+            take_the_signals()
+        return await super().submit_tasks(tasks)
+
+
+async def make_backend(runtime, cfg):
+    return await Grabbing(ThreadPoolExecutor(max_workers=cfg.workers))
+
+
+run.make_backend = make_backend
+sys.exit(miniapp_impeccable.main(sys.argv[1:]))
+"""
+
+
+@needs_flowgentic
+def test_the_runs_stop_signals_win_over_its_backends(tmp_path):
+    """Whatever handlers of the stop signals its backend installs, when built or when first
+    given tasks (the warm-up's), the run's own are the ones that run: SIGTERM while T0 docks
+    stops the run, which exits 128 + 15 without marking run.json ``ended``, and the backend's
+    handler never runs. The run installs its handlers after the engine is created and again
+    after the warm-up."""
+    import signal
+
+    from impeccable.metrics import load_run
+    from impeccable.validate import validate_run
+
+    script = tmp_path / "grabbing.py"
+    script.write_text(GRABBING.format(example=str(EXAMPLE)))
+    run_dir = tmp_path / "run"
+    code, said = stopped_while_docking(script, run_dir, signal.SIGTERM)
+    assert "the backend took" not in said, said
+    assert code == 128 + signal.SIGTERM, said
+    assert "ended" not in load_run(run_dir).manifest
+    assert validate_run(run_dir).outcome == "incomplete"
+
+
+# A Dragon pool worker running tasks as RHAPSODY's ``worker_main`` does: each call loaded as one
+# pickle, the function first, then ``(token, args, kwargs, out, err, inline)``; run by
+# ``run_task``; its result packed by ``pack``. RHAPSODY's worker module is loaded from its file,
+# as the backend sends it to its workers by value, so nothing else of RHAPSODY is imported.
+WORKER = """
+import importlib.util
+import io
+import pickle
+import sys
+
+spec = importlib.util.spec_from_file_location("worker", sys.argv[1])
+worker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(worker)
+with open(sys.argv[2], "rb") as f:
+    calls = pickle.load(f)
+results = []
+for uid, fn_data, rest in calls:
+    loader = pickle.Unpickler(io.BytesIO(fn_data + rest))
+    try:
+        fn = loader.load()
+        token, args, kwargs, out, err, inline = loader.load()
+    except BaseException as exc:
+        results.append(worker.pack((worker.DONE, 0, uid, False, exc, "", "", ""), 4))
+        continue
+    ok, value, tb, out, err = worker.run_task(token, fn, args, kwargs, out, err, inline)
+    results.append(worker.pack((worker.DONE, 0, uid, ok, value, tb, out, err), 4))
+with open(sys.argv[3], "wb") as f:
+    pickle.dump(results, f)
+"""
+
+
+@needs_flowgentic
+def test_the_tasks_cross_a_process_boundary(tmp_path, monkeypatch):
+    """With the Dragon runtime a task body runs in a pool worker, another process. A fixture
+    run's first task of each tool, as its backend is given it (the function as Flowgentic and
+    AsyncFlow wrap ``run_tool``, its arguments), goes through RHAPSODY's Dragon serializer
+    (cloudpickle, by ``FunctionPickles.dumps_call`` as ``DragonNativeExecutionBackend``'s
+    ``build_task`` calls it) to a fresh interpreter that runs it as a pool worker does. With the
+    example's folder on its PYTHONPATH, each gives back the result ``run_tool`` gives here, with
+    nothing on stderr, dated in the worker's process on the driver's clock domain, within the
+    worker's lifetime on the driver's monotonic clock. Without that folder no task loads: the
+    workers need it."""
+    import os
+    import pickle
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+
+    import cloudpickle
+    from impeccable import run
+    from impeccable.clock import now
+    from impeccable.workers import TOOLS, run_tool
+    from rhapsody.backends import ConcurrentExecutionBackend
+    from rhapsody.backends.execution import _dragon_native_worker
+    from rhapsody.backends.execution._function_pickles import FunctionPickles
+
+    given = {}  # tool -> (uid, function, args, kwargs) of its first task
+
+    class Recording(ConcurrentExecutionBackend):
+        async def submit_tasks(self, tasks):
+            for task in tasks:
+                tool = task["args"][0]["inp"]["tool"]
+                call = (task["uid"], task["function"], task["args"], task["kwargs"])
+                given.setdefault(tool, call)
+            return await super().submit_tasks(tasks)
+
+    async def make_backend(runtime, cfg):
+        return await Recording(ThreadPoolExecutor(max_workers=cfg.workers))
+
+    monkeypatch.setattr(run, "make_backend", make_backend)
+    fixture_run(tmp_path / "live", targets=1)
+    assert set(given) == set(TOOLS)
+
+    pickles = FunctionPickles()
+    calls = [
+        (uid, *pickles.dumps_call(fn, (f"token.{uid}", args, kwargs, None, None, True)))
+        for uid, fn, args, kwargs in given.values()
+    ]
+    sent = tmp_path / "calls.pickle"
+    sent.write_bytes(pickle.dumps(calls))
+
+    def in_a_worker(pythonpath: str | None) -> dict:
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        if pythonpath is not None:
+            env["PYTHONPATH"] = pythonpath
+        back = tmp_path / "results.pickle"
+        argv = [sys.executable, "-c", WORKER, _dragon_native_worker.__file__, str(sent), str(back)]
+        proc = subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True, timeout=120)
+        assert proc.returncode == 0, proc.stderr.decode(errors="replace")
+        results = {}
+        for raw in pickle.loads(back.read_bytes()):
+            _, _, uid, ok, value, tb, _, err = cloudpickle.loads(raw)
+            results[uid] = (ok, cloudpickle.loads(value), tb, err)
+        return results
+
+    before = time.monotonic_ns()
+    results = in_a_worker(str(EXAMPLE))
+    after, here = time.monotonic_ns(), now()
+    for uid, _, args, _ in given.values():
+        ok, out, tb, err = results[uid]
+        assert ok, tb
+        assert err == ""
+        kept = ("value", "payload_hash", "input_hash")
+        expected = run_tool(**args[0])
+        assert {k: out[k] for k in kept} == {k: expected[k] for k in kept}
+        for stamp in (out["started"], out["ready"]):
+            assert stamp["clock_domain"] == here["clock_domain"]
+            assert stamp["pid"] != os.getpid()
+            assert before <= stamp["t_mono_ns"] <= after
+
+    for ok, error, _, _ in in_a_worker(None).values():
+        assert not ok
+        assert isinstance(error, ModuleNotFoundError) and error.name == "impeccable", error
 
 
 @needs_flowgentic

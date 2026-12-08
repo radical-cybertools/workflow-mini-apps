@@ -1,6 +1,8 @@
 """The agentic-impeccable task bodies: the clock, the input hash and the tool values."""
 
 import sys
+import time
+import warnings
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,6 +25,7 @@ from impeccable.clock import now  # noqa: E402
 from impeccable.config import load, target_seed  # noqa: E402
 from impeccable.workers import (  # noqa: E402
     TaskInput,
+    _burn,
     kernel_once,
     make_input,
     run_tool,
@@ -113,6 +116,47 @@ def test_kernel_runs_reps_and_never_touches_the_value():
     assert out["payload_hash"] == plain["payload_hash"]
     assert out["ready"]["t_mono_ns"] - out["started"]["t_mono_ns"] > 0
     assert kernel_once(16) > 0.0
+
+
+def _overflowing_kernel(calls):
+    """A kernel that overflows and makes a NaN as ``matMulSimple2D`` can on its ``np.empty``
+    matrices: elementwise, so numpy warns on every platform (whether a BLAS matmul sets the
+    flags numpy checks depends on the BLAS), and timed, so ``kernel_once`` has work to time."""
+    import numpy as np
+
+    def run_kernel(kernel, device, size):
+        calls.append((kernel, device, size))
+        big = np.full(size, np.finfo(np.float32).max, dtype=np.float32)
+        inf = big * big  # overflow
+        inf - inf  # invalid value
+        time.sleep(0.005)
+
+    return run_kernel
+
+
+def test_a_burn_emits_no_runtime_warning(monkeypatch):
+    """The kernel's garbage values overflow; numpy's RuntimeWarnings would go into the job's
+    output, so the burn and the calibration's ``kernel_once`` silence them, and still run and time
+    the kernel as before."""
+    import wfMiniAPI.kernels
+
+    calls = []
+    monkeypatch.setattr(wfMiniAPI.kernels, "run_kernel", _overflowing_kernel(calls))
+    work = {"kernel": "matMulSimple2D", "size": 8, "reps": 3, "device": "cpu"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _burn(work)
+        seconds = kernel_once(8)
+    assert calls == [("matMulSimple2D", "cpu", 8)] * 4
+    assert 0.005 <= seconds < 1.0
+
+
+def test_a_burn_of_the_real_kernel_emits_no_runtime_warning():
+    work = {"kernel": "matMulSimple2D", "size": 64, "reps": 3, "device": "cpu"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _burn(work)
+        assert kernel_once(64) > 0.0
 
 
 def test_clock_domain_shape():

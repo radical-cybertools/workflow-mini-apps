@@ -44,6 +44,12 @@ is, and sets an unfinished one aside (`<dir>.cut-<n>`) before running afresh.
 `--allocation-file`, `--label` and `--runtime` are recorded in `run.json` for the analysis.
 `--delay TOOL:TARGET:SECONDS`, for testing, holds that tool's tasks of one target.
 
+`--runtime` says where the tasks run: `concurrent` (the default), threads of the run's
+process; `dragon`, RHAPSODY's `DragonNativeExecutionBackend`, with the config's `workers` worker
+processes per node. A Dragon run is launched under `dragon` (`dragon python
+miniapp_impeccable.py run ... --runtime dragon`), with this folder on `PYTHONPATH`, since the
+workers import `impeccable` to run the task bodies.
+
 Exit status of `run`: 0 when the validator passes and the telemetry is complete (or the run
 had ended already, with `--skip-complete`); else MiniApp's exit hint (3: telemetry incomplete,
 4: a check failed); 1 when the run itself failed, or a listener or the commitment failed
@@ -178,7 +184,9 @@ def parse(argv=None) -> argparse.Namespace:
         "--runtime",
         choices=RUNTIMES,
         default="concurrent",
-        help="where the tasks run (run.json's runtime; default: concurrent)",
+        help="where the tasks run: concurrent, threads of this process (the default), or "
+        "dragon, the config's workers per node under `dragon`, with this folder on PYTHONPATH "
+        "(run.json's runtime)",
     )
     r.add_argument(
         "--delay",

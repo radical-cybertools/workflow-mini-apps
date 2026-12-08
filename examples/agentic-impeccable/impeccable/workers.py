@@ -6,11 +6,22 @@ A ``TaskInput`` is a plain dict, so it travels as a task argument. ``input_hash`
 scientific input only (target seed, compound or batch, tool, args, k, rounds_done, params, parents);
 ``work`` is how much compute to burn and stays outside it, so a delayed or rescaled run of the same
 call has the same hash. A delayed call (``run --delay``) carries ``work["delay_s"]``: the body
-sleeps that long after the burn, before it dates its readiness."""
+sleeps that long after the burn, before it dates its readiness.
+
+With the Dragon runtime the body runs in a pool worker, another process: RHAPSODY pickles the
+task's function with cloudpickle, and ``run_tool``, a top-level function, goes by name, so the
+workers import this package (the example's folder on their ``PYTHONPATH``); its input and output
+are plain dicts. Its clock stamps share the driver's clock domain on the driver's node.
+
+The kernel (``matMulSimple2D``) multiplies ``np.empty`` matrices, whose leftover values can
+overflow or give NaNs; numpy's warnings about that would go into the job's output, so the burn
+and ``kernel_once`` run the kernel with those warnings off (``_QUIET``)."""
 
 import time
 from types import SimpleNamespace
 from typing import Any, TypedDict
+
+import numpy as np
 
 from . import chem, clock
 from .canon import digest
@@ -25,6 +36,7 @@ TOOLS = {
     "esmacs_fg": ("fg", (*_DG, "pose_bias", "pose_decay", "sigma_fg")),
 }
 _HASHED = ("target_seed", "cid", "batch", "tool", "args", "k", "rounds_done", "params", "parents")
+_QUIET = {"over": "ignore", "invalid": "ignore"}  # numpy's errstate for the kernel's garbage
 
 
 class TaskInput(TypedDict, total=False):
@@ -93,9 +105,10 @@ def kernel_once(size: int, kernel: str = "matMulSimple2D", device: str = "cpu") 
     """Wall seconds of one repetition of the kernel; the calibration of ``kernel_s_per_rep``."""
     from wfMiniAPI.kernels import run_kernel
 
-    t0 = time.monotonic()
-    run_kernel(kernel, device=device, size=size)
-    return time.monotonic() - t0
+    with np.errstate(**_QUIET):
+        t0 = time.monotonic()
+        run_kernel(kernel, device=device, size=size)
+        return time.monotonic() - t0
 
 
 def _burn(work: dict) -> None:
@@ -109,8 +122,9 @@ def _burn(work: dict) -> None:
             import cupy  # noqa: F401
         except ImportError:
             device = "cpu"
-    for _ in range(work["reps"]):
-        run_kernel(work["kernel"], device=device, size=work["size"])
+    with np.errstate(**_QUIET):
+        for _ in range(work["reps"]):
+            run_kernel(work["kernel"], device=device, size=work["size"])
 
 
 def _value(inp: TaskInput) -> dict:

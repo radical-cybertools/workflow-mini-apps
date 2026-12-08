@@ -23,6 +23,11 @@ end. Only a live planner calls ``compound_info`` (the fixture's rule never does,
 gives only committed calls, which a lookup is not); a fixture or replay run has the server all
 the same, so that a live run and its replay run beside the same services.
 
+The engine's backend comes from the run's runtime (``make_backend``, recorded in run.json):
+``concurrent``, threads of the run's process; ``dragon``, RHAPSODY's
+``DragonNativeExecutionBackend``, worker processes, for a run launched under ``dragon``; its
+workers import this package, so the example's folder must be on their ``PYTHONPATH``.
+
 After the driver, the run shuts the engine down, which ends any task still running (a
 deadline's cut), so the task's ``TaskFailed`` comes before ``RunEnded``, the run's last event;
 stops the telemetry, marks ``run.json`` ended and verifies the run: MiniApp's check
@@ -89,7 +94,7 @@ from .validate import PASSING
 log = logging.getLogger(__name__)
 
 MODES = ("fixture", "live", "replay")
-RUNTIMES = ("concurrent",)  # RHAPSODY's concurrent backend; the Dragon runtime is to come
+RUNTIMES = ("concurrent", "dragon")  # where the tasks run: make_backend
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)  # those AsyncFlow's engine takes
 FleetMaker = Callable[[str, RunContext], Any]
 _otel: Any = None  # Flowgentic's OTel export, configured once per process
@@ -136,10 +141,11 @@ def run_once(
     ``coordinator`` and ``executor``: the levels' fleet makers, each ``(level, ctx) ->
     PlannerFleet``, by default the mode's. ``label``, ``allocation`` (``{cpus, gpus, gpu_name,
     node, job_id}``), ``delay`` (``{"tool", "target", "seconds"}``: that task tool's calls of
-    that target sleep in their body, for testing) and ``runtime`` (one of ``RUNTIMES``) are
-    recorded in run.json. ``deadline``: seconds from now after which the open targets end
-    ``deadline`` (``_cut``). ``otel``: a directory for Flowgentic's OpenTelemetry files
-    (``flowgentic[otlp]``); it also exports over OTLP/HTTP (the module's docstring).
+    that target sleep in their body, for testing) and ``runtime`` (one of ``RUNTIMES``: the
+    engine's backend, ``make_backend``) are recorded in run.json. ``deadline``: seconds from
+    now after which the open targets end ``deadline`` (``_cut``). ``otel``: a directory for
+    Flowgentic's OpenTelemetry files (``flowgentic[otlp]``); it also exports over OTLP/HTTP
+    (the module's docstring).
     ``describe_models``: for a live run, what served its models (``live.describe``), recorded
     as run.json's ``versions["model"]``."""
     start = time.monotonic()
@@ -238,6 +244,22 @@ def skip_complete(run_dir) -> bool:
     return False
 
 
+async def make_backend(runtime: str, cfg: Config):
+    """The engine's backend for ``runtime`` (one of ``RUNTIMES``), started. ``concurrent``:
+    RHAPSODY's ``ConcurrentExecutionBackend``, ``cfg.workers`` threads of the run's process.
+    ``dragon``: RHAPSODY's ``DragonNativeExecutionBackend``, a pool of ``cfg.workers`` worker
+    processes per node (``workers_per_node``), for a run launched under ``dragon``; each task
+    body runs in a worker, which imports this package (``workers.py``). The class is looked up
+    here, so this module imports without Dragon."""
+    if runtime == "dragon":
+        from rhapsody.backends import DragonNativeExecutionBackend
+
+        return await DragonNativeExecutionBackend(workers_per_node=cfg.workers)
+    from rhapsody.backends import ConcurrentExecutionBackend
+
+    return await ConcurrentExecutionBackend(ThreadPoolExecutor(max_workers=cfg.workers))
+
+
 def _fixture_maker(level: str, ctx: RunContext):
     from .transports import fixture_fleet
 
@@ -283,6 +305,7 @@ def _versions() -> dict:
         "flowgentic": "flowgentic",
         "rhapsody": "rhapsody-py",
         "asyncflow": "radical.asyncflow",
+        "dragon": "dragonhpc",  # None without Dragon
     }
     for key, dist in names.items():
         try:
@@ -311,7 +334,9 @@ def _stop_on_signals(received: list[int]) -> None:
     shut the engine down under the running targets: they would end with made-up failures, and
     the run would count as ended. Only in the main thread, where the engine installs its own;
     closing the loop removes them. A signal in the moment between the engine's handlers and
-    these still reaches the engine's."""
+    these still reaches the engine's. Called again after the warm-up (``_run_with``), so that
+    these also replace any handlers a backend installs when it starts work or is first given
+    tasks (the warm-up's), whatever the runtime."""
     if threading.current_thread() is not threading.main_thread():
         return
     loop, task = asyncio.get_running_loop(), asyncio.current_task()
@@ -360,7 +385,6 @@ async def _run(plan: _Plan, received: list[int]) -> int:
 
 async def _run_with(plan: _Plan, reference, received: list[int]) -> int:
     from radical.asyncflow import WorkflowEngine
-    from rhapsody.backends import ConcurrentExecutionBackend
 
     from wfMiniAPI.api import MiniApp
 
@@ -368,7 +392,7 @@ async def _run_with(plan: _Plan, reference, received: list[int]) -> int:
     from .validate import validate_run
 
     cfg, mode, run_dir, ids = plan.cfg, plan.mode, plan.run_dir, plan.ids
-    backend = await ConcurrentExecutionBackend(ThreadPoolExecutor(max_workers=cfg.workers))
+    backend = await make_backend(plan.recorded["runtime"], cfg)
     flow = await WorkflowEngine.create(backend=backend)
     _stop_on_signals(received)
     telemetry = await flow.start_telemetry(checkpoint_path=str(run_dir / "telemetry"))
@@ -420,6 +444,7 @@ async def _run_with(plan: _Plan, reference, received: list[int]) -> int:
             async with agents.exec_host, agents.coord_host:
                 try:
                     await warmup(ctx, agents, plan.deadline_at, reference)
+                    _stop_on_signals(received)  # the backend has had its first tasks
                     ctx.emit("RunStarted")
                     await drive(ctx, agents, plan.deadline_at)
                 finally:
