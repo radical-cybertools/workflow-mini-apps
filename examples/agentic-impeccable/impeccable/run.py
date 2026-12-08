@@ -12,10 +12,18 @@ The run directory::
                            ``impeccable.*`` events, and MiniApp's report
     model/replies.jsonl    every model reply, one line per attempt, warm-up included
     warmup.json            the warm-up's tasks and model calls
+    mcp-server.log         the reference data's MCP server's output
+
+Every run, whatever its planner, has the reference data's MCP server (``mcp_server.py``), one
+process, which the executors' ``compound_info`` reaches through Flowgentic's tool service in
+the run's process; it is stopped at the run's end. A live run launches it as it starts, and its
+warm-up waits for the service; a fixture or replay run starts it at the first call, if any.
 
 The driver runs, in order: one warm-up task per task tool (agent ``warmup``: committed, recorded
-and applied nowhere) and one warm-up call per fleet (a live one that stays invalid is logged and
-the run goes on); ``RunStarted``; the targets, at most ``cfg.admit`` at once, in target order:
+and applied nowhere), one warm-up call per fleet, at once (a live one that stays invalid is
+logged and the run goes on), and in a live run the wait for the reference service, beside them
+(one that does not come up is logged, and its calls fail); ``RunStarted``; the targets, at most
+``cfg.admit`` at once, in target order:
 ``TargetStarted``, the coordinator agent (none when the target allows nothing: it ends
 ``budget_exhausted`` without a model call), ``TargetEnded`` with the target's outcome. Then it
 shuts the engine down, which ends any task still running (a deadline's cut), so the task's
@@ -34,6 +42,14 @@ The deadline (``run --deadline``) counts from the start of ``run_once``. When it
 targets still open, they end ``deadline``, a target not admitted yet starts no agent, the agents
 are stopped, and the run ends as any run does: ``RunEnded``, run.json ``ended``, the verdict.
 
+The warm-up is bounded, so that a model service that hangs cannot hold the run before its
+targets start: its tasks by the deadline, when there is one; each of its model calls by the
+warm-up's own bound, ``warmup_bound`` (the config's ``timeout_s`` + ``outage_s``: one request's
+timeout and the outage the fleet waits out), or by the deadline when that comes first; the
+reference service by its own start's bound (``mcp_server.STARTUP_S``) or the deadline. A call
+cut there is logged and written to ``warmup.json`` ("timed out: ..."), and the run goes on to
+its targets, whose own calls meet the service as it is.
+
 ``ended`` means the run ended by itself: normally, by its deadline, or by an error it handled.
 A run stopped from outside (SIGINT, SIGTERM or SIGHUP, ``STOP_SIGNALS``; or a cancellation of
 the task running it) did not: its running targets end ``interrupted``, one not admitted yet
@@ -44,11 +60,12 @@ the directory aside and runs afresh.
 
 The planners: each level's fleet comes from a maker ``(level, ctx) -> PlannerFleet``.
 ``fixture`` and ``replay`` have defaults (``fixture_fleet``; ``replay_fleet`` over the live
-run's ``decisions.jsonl``); a ``live`` run needs both makers. Only a run that ended can be
-replayed, with its recorded config (``recorded_config``); past an agent's last record, the
-replay ends the target where the live run ended it, if it ended there without a final decision
-(``transports.LiveEnded``). A replay's ``run.json`` names the live run by its ``run_id`` in
-``replay_of`` and copies its ``pair_id``.
+run's ``decisions.jsonl``); a ``live`` run needs both makers (``live.makers``), and its
+``describe_models`` gives run.json's ``versions["model"]`` (``live.describe``). Only a run
+that ended can be replayed, with its recorded config (``recorded_config``); past an agent's last
+record, the replay ends the target where the live run ended it, if it ended there without a
+final decision (``transports.LiveEnded``). A replay's ``run.json`` names the live run by its
+``run_id`` in ``replay_of`` and copies its ``pair_id``.
 
 OpenTelemetry is off by default. With ``otel`` (``run --otel DIR``, ``flowgentic[otlp]``),
 Flowgentic writes its spans and metrics into DIR (``spans.jsonl``, ``metrics.jsonl``) and also
@@ -68,7 +85,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -122,6 +139,7 @@ def run_once(
     delay: dict | None = None,
     deadline: float | None = None,
     runtime: str = "concurrent",
+    describe_models: Callable[[], Awaitable[dict]] | None = None,
 ) -> int:
     """Run ``cfg``'s targets once into ``run_dir``; the exit code: MiniApp's exit hint (0 when
     the validator passes and the telemetry is complete), 1 when the run failed or one of its
@@ -139,7 +157,9 @@ def run_once(
     that target sleep in their body, for testing) and ``runtime`` (one of ``RUNTIMES``) are
     recorded in run.json. ``deadline``: seconds from now after which the open targets end
     ``deadline`` (``_cut``). ``otel``: a directory for Flowgentic's OpenTelemetry files
-    (``flowgentic[otlp]``); it also exports over OTLP/HTTP (the module's docstring)."""
+    (``flowgentic[otlp]``); it also exports over OTLP/HTTP (the module's docstring).
+    ``describe_models``: for a live run, what served its models (``live.describe``), recorded
+    as run.json's ``versions["model"]``."""
     start = time.monotonic()
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}; use one of {list(MODES)}")
@@ -182,8 +202,9 @@ def run_once(
     deadline_at = None if deadline is None else start + deadline
     exporter = _configure_otel(otel, run_id) if otel is not None else None
     received: list[int] = []  # the stop signals the run received (_stop_on_signals)
+    plan = _Plan(cfg, mode, run_dir, ids, makers, recorded, deadline_at, describe_models)
     try:
-        return asyncio.run(_run(cfg, mode, run_dir, ids, makers, recorded, deadline_at, received))
+        return asyncio.run(_run(plan, received))
     except KeyboardInterrupt:  # SIGINT before the run took the signals (asyncio's own handler)
         raise Interrupted(signal.SIGINT) from None
     except asyncio.CancelledError:
@@ -322,16 +343,36 @@ def _stop_on_signals(received: list[int]) -> None:
         loop.add_signal_handler(signum, stop, signum)
 
 
-async def _run(
-    cfg: Config,
-    mode: str,
-    run_dir: Path,
-    ids: dict,
-    makers,
-    recorded: dict,
-    deadline_at,
-    received: list[int],
-) -> int:
+@dataclasses.dataclass(frozen=True)
+class _Plan:
+    """What ``run_once`` settled before the run's event loop starts."""
+
+    cfg: Config
+    mode: str
+    run_dir: Path
+    ids: dict
+    makers: dict[str, FleetMaker]
+    recorded: dict
+    deadline_at: float | None
+    describe_models: Callable[[], Awaitable[dict]] | None
+
+
+async def _run(plan: _Plan, received: list[int]) -> int:
+    """The run inside its reference data's MCP server, which stops last; a live run launches
+    its process first, so that it comes up while the engine does."""
+    from .mcp_server import ReferenceServer
+
+    run_dir = plan.run_dir
+    reference = ReferenceServer(run_dir / "config.yaml", run_dir / "mcp-server.log")
+    if plan.mode == "live":
+        reference.launch()
+    try:
+        return await _run_with(plan, reference, received)
+    finally:
+        await reference.stop()
+
+
+async def _run_with(plan: _Plan, reference, received: list[int]) -> int:
     from radical.asyncflow import WorkflowEngine
     from rhapsody.backends import ConcurrentExecutionBackend
 
@@ -340,6 +381,7 @@ async def _run(
     from .agents import build
     from .validate import validate_run
 
+    cfg, mode, run_dir, ids = plan.cfg, plan.mode, plan.run_dir, plan.ids
     backend = await ConcurrentExecutionBackend(ThreadPoolExecutor(max_workers=cfg.workers))
     flow = await WorkflowEngine.create(backend=backend)
     _stop_on_signals(received)
@@ -358,9 +400,12 @@ async def _run(
     app.check("validator", verify=validator)
     emitter = Emitter(telemetry, {"mode": mode, "config_hash": chash, **ids})
     try:
-        ctx = RunContext.create(cfg, run_dir, emitter.emit, delay=recorded["delay"])
-        fleets = {level: makers[level](level, ctx) for level in LEVELS}
-        agents = build(ctx, fleets, flow, telemetry)
+        ctx = RunContext.create(cfg, run_dir, emitter.emit, delay=plan.recorded["delay"])
+        fleets = {level: plan.makers[level](level, ctx) for level in LEVELS}
+        agents = build(ctx, fleets, flow, telemetry, reference)
+        versions = _versions()
+        if plan.describe_models is not None:
+            versions["model"] = await plan.describe_models()
     except BaseException:  # a fleet maker or the agents failed: no run, but no engine left behind
         try:
             await flow.shutdown()
@@ -376,8 +421,8 @@ async def _run(
         "seed": cfg.seed,
         "targets": list(ctx.targets),
         "admit": cfg.admit,
-        **recorded,
-        "versions": _versions(),
+        **plan.recorded,
+        "versions": versions,
         "t_start": time.time(),
         "outcomes": {},
     }
@@ -388,9 +433,10 @@ async def _run(
         async with app, flow.workflow_scope("impeccable"):
             async with agents.exec_host, agents.coord_host:
                 try:
-                    await _warmup(ctx, agents)
+                    waited = reference if mode == "live" else None
+                    await _warmup(ctx, agents, plan.deadline_at, waited)
                     ctx.emit("RunStarted")
-                    await _drive(ctx, agents, deadline_at)
+                    await _drive(ctx, agents, plan.deadline_at)
                 finally:
                     for fleet in fleets.values():
                         for transport in fleet.transports:
@@ -451,35 +497,91 @@ def _errors(agents) -> int:
     return listeners + agents.order.errors
 
 
-async def _warmup(ctx: RunContext, agents) -> None:
-    """One task per task tool and one call per fleet, before any target starts."""
+def warmup_bound(cfg: Config) -> float:
+    """The warm-up's own bound on each of its model calls, in seconds: one request's timeout
+    and the outage the fleet waits out (``timeout_s + outage_s``)."""
+    return cfg.timeout_s + cfg.outage_s
+
+
+async def _reference_up(reference, left: Callable[[], float | None]) -> str:
+    """Wait for the reference service (``reference.client()``), within the deadline when there
+    is one; what it came to, which is logged unless ``ok``."""
+    try:
+        await asyncio.wait_for(reference.client(), left())
+        return "ok"
+    except TimeoutError:
+        said = "timed out: the reference service was not up before the run's deadline"
+    except Exception as exc:  # its calls will fail with the same error: the run goes on
+        said = f"{type(exc).__name__}: {exc}"
+    log.warning("the reference service: %s", said)
+    return said
+
+
+async def _warmup(ctx: RunContext, agents, deadline_at: float | None, reference=None) -> None:
+    """One task per task tool, then one call per fleet, at once, before any target starts;
+    beside the calls, the wait for ``reference`` (``mcp_server.ReferenceServer``), when given.
+    Bounded as the module's docstring says. What each call and the wait came to goes to
+    ``warmup.json``."""
     from .agents import SYSTEMS
 
+    def left() -> float | None:
+        return None if deadline_at is None else max(0.0, deadline_at - time.monotonic())
+
     args = {"screen": {}, "dock": {"compound": "c000000", "exhaustiveness": 1}}
-    jobs = [
-        agents.runtime.submit(
-            tool, WARMUP, f"warmup-{name}", args.get(name, {"compound": "c000000"})
+    jobs = {
+        name: asyncio.ensure_future(
+            agents.runtime.submit(
+                tool, WARMUP, f"warmup-{name}", args.get(name, {"compound": "c000000"})
+            )
         )
         for name, tool in agents.tasks.items()
-    ]
-    ended = await asyncio.gather(*jobs, return_exceptions=True)
-    for name, out in zip(agents.tasks, ended, strict=True):
-        if isinstance(out, BaseException):  # its purpose is latency: the run goes on
-            log.warning("the %s warm-up task failed: %s: %s", name, type(out).__name__, out)
-    said = {}
-    for level, fleet in agents.fleets.items():
+    }
+    _, cut = await asyncio.wait(jobs.values(), timeout=left())
+    for job in cut:
+        job.cancel()
+    if cut:
+        await asyncio.wait(cut, timeout=CUT_WAIT_S)
+    for name, job in jobs.items():
+        if job in cut:
+            log.warning("the %s warm-up task was cut: the run's deadline passed", name)
+        elif job.exception() is not None:  # its purpose is latency: the run goes on
+            exc = job.exception()
+            log.warning("the %s warm-up task failed: %s: %s", name, type(exc).__name__, exc)
+
+    async def call(level: str, fleet) -> str:
         messages = [
             {"role": "system", "content": SYSTEMS[level]},
             {"role": "user", "content": warmup_observation(level)},
         ]
-        try:
-            await fleet.ainvoke(WARMUP, messages, tools=agents.runners[level].tool_schemas)
-            said[level] = "ok"
-        except Exception as exc:  # its purpose is latency, not validity (point 6)
-            said[level] = f"{type(exc).__name__}: {exc}"
-            log.warning("the %s fleet's warm-up call failed: %s", level, exc)
+        bound = warmup_bound(ctx.cfg)
+        until = f"within the warm-up's bound of {bound:g} s (timeout_s + outage_s)"
+        rest = left()
+        if rest is not None and rest <= bound:
+            bound, until = rest, "before the run's deadline"
+        if bound <= 0:
+            said = "not sent: the run's deadline passed in the warm-up"
+        else:
+            try:
+                invoke = fleet.ainvoke(WARMUP, messages, tools=agents.runners[level].tool_schemas)
+                await asyncio.wait_for(invoke, bound)
+                return "ok"
+            except TimeoutError:
+                said = f"timed out: no reply {until}"
+            except Exception as exc:  # its purpose is latency, not validity (point 6)
+                said = f"{type(exc).__name__}: {exc}"
+        log.warning("the %s fleet's warm-up call: %s", level, said)
+        return said
+
+    levels = list(agents.fleets)
+    waits = [call(level, agents.fleets[level]) for level in levels]
+    if reference is not None:
+        waits.append(_reference_up(reference, left))
+    ended = await asyncio.gather(*waits)
+    record = {"tasks": ctx.warmup, "calls": dict(zip(levels, ended, strict=False))}
+    if reference is not None:
+        record["reference"] = ended[-1]
     path = ctx.run_dir / "warmup.json"
-    path.write_text(json.dumps({"tasks": ctx.warmup, "calls": said}, indent=2) + "\n")
+    path.write_text(json.dumps(record, indent=2) + "\n")
 
 
 async def _drive(ctx: RunContext, agents, deadline_at: float | None) -> None:

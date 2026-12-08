@@ -13,6 +13,12 @@ engine and reports. Every action is committed and traced before it runs.
     python examples/agentic-impeccable/miniapp_impeccable.py analyze \\
         runs/impeccable-fixture runs/impeccable-replay --out runs/derived
     python examples/agentic-impeccable/miniapp_impeccable.py plot runs/derived
+    python examples/agentic-impeccable/miniapp_impeccable.py run \\
+        --config examples/agentic-impeccable/configs/pilot.yaml --planner live \\
+        --run-dir runs/impeccable-live --endpoints-file ENDPOINTS --api-key-file KEY
+    python examples/agentic-impeccable/miniapp_impeccable.py probe \\
+        --config examples/agentic-impeccable/configs/pilot.yaml \\
+        --endpoints-file ENDPOINTS --api-key-file KEY --repeats 2 --out runs/probe
 
 `run` has workflow-mini-apps' shape: it builds the engine and its telemetry, attaches
 `wfMiniAPI.api.MiniApp`, runs the targets inside it, then shuts the engine down, stops the
@@ -44,10 +50,19 @@ had ended already, with `--skip-complete`); else MiniApp's exit hint (3: telemet
 (logged); 2 for a command it refuses, before anything runs. Of `validate`: 0 for `valid` and
 `valid, metric unavailable`, 1 otherwise. Of `analyze` and `plot`: 0 when they wrote their
 files, whatever the runs' verdicts; 2 when they refuse (a RUN that is not a directory; no
-tables, no matplotlib, or no such run to draw).
+tables, no matplotlib, or no such run to draw). Of `probe`: 0 when every call got a reply, 1
+otherwise, 2 when it refuses.
 
 The fixture planner (`--planner fixture`) answers both levels with the design's rules, on a
-laptop, with no model. The live planner is not wired into this command yet.
+laptop, with no model. The live planner (`--planner live`) asks models over the OpenAI API:
+vLLM servers, one base URL per line of `--endpoints-file`, with the key in `--api-key-file`,
+both required; with `--coordinator openrouter`, the coordinator asks OpenRouter instead
+(`--coordinator-model`, `--coordinator-key-file`, `--coordinator-provider`, all required: the
+providers, comma-separated, are pinned in order, with no fallback). These options are refused
+with any other planner and with `--replay`. The keys are read from their files and written
+nowhere (`impeccable/live.py`). `probe` sends the models the spec's controlled check (two
+observations per level that differ in the evidence) and records every reply in
+`DIR/probe.json` (`impeccable/probe.py`).
 
 `--otel DIR` (off by default) writes Flowgentic's OpenTelemetry spans and metrics into DIR and
 also sends them over the network: OTLP/HTTP to the collector OpenTelemetry's environment
@@ -91,6 +106,23 @@ def _seconds(text: str) -> float:
     if not (value > 0 and math.isfinite(value)):
         raise argparse.ArgumentTypeError(f"{text} is not a number of seconds above 0")
     return value
+
+
+def _model_options(p: argparse.ArgumentParser, required: bool = False) -> None:
+    p.add_argument(
+        "--endpoints-file",
+        required=required,
+        metavar="FILE",
+        help="the model servers: one OpenAI-compatible base URL per line (http://HOST:PORT/v1)"
+        + ("" if required else "; with --planner live"),
+    )
+    p.add_argument(
+        "--api-key-file",
+        required=required,
+        metavar="FILE",
+        help="a file with one line, the servers' key"
+        + ("" if required else "; with --planner live"),
+    )
 
 
 def parse(argv=None) -> argparse.Namespace:
@@ -162,6 +194,34 @@ def parse(argv=None) -> argparse.Namespace:
         "localhost:4318; without one the run's end can wait about 2 x the export timeout); "
         "needs flowgentic[otlp]; off by default",
     )
+    _model_options(r)
+    r.add_argument(
+        "--coordinator",
+        choices=["local", "openrouter"],
+        help="with --planner live: the coordinator's models, the endpoints' (default: local) "
+        "or OpenRouter's",
+    )
+    r.add_argument("--coordinator-model", metavar="MODEL", help="OpenRouter's model id")
+    r.add_argument(
+        "--coordinator-key-file", metavar="FILE", help="a file with one line, OpenRouter's key"
+    )
+    r.add_argument(
+        "--coordinator-provider",
+        metavar="P1,P2",
+        help="OpenRouter's providers, comma-separated, pinned in order with no fallback",
+    )
+    pr = sub.add_parser("probe", help="the models' controlled check: every reply to DIR/probe.json")
+    pr.add_argument("--config", required=True, help="the config: the model and its decoding")
+    _model_options(pr, required=True)
+    pr.add_argument(
+        "--repeats", type=_positive, default=5, help="calls per observation and endpoint (5)"
+    )
+    pr.add_argument(
+        "--out",
+        default=".",
+        metavar="DIR",
+        help="where probe.json goes, created if need be (default: the current directory)",
+    )
     v = sub.add_parser(
         "validate", help="judge a run, or a live run and its replay: the verdict as JSON"
     )
@@ -206,6 +266,8 @@ def main(argv: list[str] | None = None) -> int:
         return analyze(args)
     if args.command == "plot":
         return plot(args)
+    if args.command == "probe":
+        return probe(args)
     raise AssertionError(f"unknown command {args.command}")
 
 
@@ -268,11 +330,57 @@ def _mode_and_config(args: argparse.Namespace) -> tuple[str, Config]:
     if args.config is None:
         raise ValueError("run needs --config or --replay")
     planner = args.planner or "fixture"
-    if planner == "live":
-        raise ValueError("the live planner is not wired into run yet: use --planner fixture")
     changes = {"targets": args.targets, "seed": args.seed}
     return planner, dataclasses.replace(
         load(args.config), **{k: v for k, v in changes.items() if v is not None}
+    )
+
+
+def _given(args: argparse.Namespace, names) -> list[str]:
+    return [f"--{n.replace('_', '-')}" for n in names if getattr(args, n) is not None]
+
+
+def _live_setup(args: argparse.Namespace):
+    """The live planner's model services (``live.LiveSetup``) from the options and their files,
+    or None for another planner or a replay; ValueError for options ``run`` refuses (the
+    script's docstring) or a file it cannot use. No message shows a key."""
+    from impeccable.live import LiveSetup, read_endpoints, read_key
+
+    services = _given(args, ("endpoints_file", "api_key_file", "coordinator"))
+    router = _given(args, ("coordinator_model", "coordinator_key_file", "coordinator_provider"))
+    if args.replay is not None:
+        if services or router:
+            raise ValueError(f"a replay asks no model: drop {' '.join(services + router)}")
+        return None
+    if (args.planner or "fixture") != "live":
+        if services or router:
+            raise ValueError(f"{', '.join(services + router)}: only with --planner live")
+        return None
+    if args.endpoints_file is None or args.api_key_file is None:
+        missing = [f for f in ("--endpoints-file", "--api-key-file") if f not in services]
+        raise ValueError(
+            f"--planner live needs --endpoints-file and --api-key-file: give {' '.join(missing)}"
+        )
+    endpoints = read_endpoints(args.endpoints_file)
+    key = read_key(args.api_key_file, "--api-key-file")
+    if args.coordinator != "openrouter":
+        if router:
+            raise ValueError(f"{', '.join(router)}: only with --coordinator openrouter")
+        return LiveSetup(endpoints, key)
+    needed = ("--coordinator-model", "--coordinator-key-file", "--coordinator-provider")
+    missing = [f for f in needed if f not in router]
+    if missing:
+        raise ValueError(f"--coordinator openrouter needs {', '.join(missing)}")
+    providers = tuple(p.strip() for p in args.coordinator_provider.split(",") if p.strip())
+    if not providers:
+        raise ValueError(f"--coordinator-provider {args.coordinator_provider!r}: no provider")
+    return LiveSetup(
+        endpoints,
+        key,
+        coordinator="openrouter",
+        openrouter_model=args.coordinator_model,
+        openrouter_key=read_key(args.coordinator_key_file, "--coordinator-key-file"),
+        openrouter_provider=providers,
     )
 
 
@@ -282,6 +390,7 @@ def run(args: argparse.Namespace) -> int:
     from impeccable.run import Interrupted, run_once, skip_complete
 
     try:
+        setup = _live_setup(args)
         mode, cfg = _mode_and_config(args)
         allocation = read_allocation(args.allocation_file) if args.allocation_file else None
         delay = parse_delay(args.delay, cfg) if args.delay else None
@@ -293,6 +402,11 @@ def run(args: argparse.Namespace) -> int:
     if args.skip_complete and skip_complete(run_dir):
         print(f"[impeccable] {run_dir}: the run ended already; left as it is", flush=True)
         return 0
+    live = {}
+    if setup is not None:
+        from impeccable.live import describe, makers
+
+        live = {**makers(setup), "describe_models": lambda: describe(setup, cfg)}
     try:
         return run_once(
             cfg,
@@ -306,10 +420,28 @@ def run(args: argparse.Namespace) -> int:
             delay=delay,
             deadline=args.deadline,
             runtime=args.runtime,
+            **live,
         )
     except Interrupted as exc:
         print(f"[impeccable] {run_dir}: {exc}; it has not ended", file=sys.stderr, flush=True)
         return exc.exit_code
+
+
+def probe(args: argparse.Namespace) -> int:
+    """The probe's exit code: 0 when every call got a reply, 1 otherwise; 2, before anything
+    is sent or created, for a config or a file it cannot use."""
+    from impeccable.live import read_endpoints, read_key
+
+    try:
+        cfg = load(args.config)
+        endpoints = read_endpoints(args.endpoints_file)
+        key = read_key(args.api_key_file, "--api-key-file")
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        print(f"probe: {exc}", file=sys.stderr)
+        return 2
+    from impeccable.probe import run_probe
+
+    return run_probe(cfg, endpoints, key, args.repeats, args.out)
 
 
 def validate(args: argparse.Namespace) -> int:

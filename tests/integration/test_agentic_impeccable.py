@@ -1,7 +1,8 @@
 """The agentic-impeccable example (``examples/agentic-impeccable/``) with Flowgentic: the model
 transports of its three modes (fixture, live, replay), the validating transport around each, the
 fleets' listener and the fleet builders; then whole runs of the mini-app with the fixture planner
-(``miniapp_impeccable.py run``), checked by the validator.
+(``miniapp_impeccable.py run``), checked by the validator; last, the live planner against a fake
+model server (``impeccable_fake_openai``), the reference data's MCP lookup, and the probe.
 
 Flowgentic is installed separately, so this module imports nothing from it at the top: the tests
 that need it are marked ``needs_flowgentic`` and import ``impeccable.transports``,
@@ -13,8 +14,10 @@ import asyncio
 import csv
 import importlib.util
 import json
+import socket
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -29,6 +32,7 @@ from impeccable.chem import ml1_batch  # noqa: E402
 from impeccable.config import load, target_seed  # noqa: E402
 from impeccable.prompts import executor_observation  # noqa: E402
 from impeccable.state import JobState, TargetState  # noqa: E402
+from impeccable_fake_openai import COST, MODEL, PROVIDER, ROOT, VLLM, FakeOpenAI  # noqa: E402
 
 SMALL_PATH = str(EXAMPLE / "configs" / "small.yaml")
 SMALL = load(SMALL_PATH)
@@ -1336,7 +1340,8 @@ def test_refused_stop_and_report_reach_the_next_observation(tmp_path):
 def test_replay_of_a_fixture_run_repeats_it(tmp_path):
     """A replay of a two-target fixture run, with one target admitted at a time instead of two,
     makes the same decisions on the same evidence: the pair is valid, and the replay's run.json
-    names the live run and shares its pair id."""
+    names the live run and shares its pair id. Neither starts the reference data's server:
+    their planners never call ``compound_info``."""
     import dataclasses
 
     from impeccable.run import run_once
@@ -1351,12 +1356,15 @@ def test_replay_of_a_fixture_run_repeats_it(tmp_path):
     first, second = (json.loads((d / "run.json").read_text()) for d in (live, replay))
     assert second["replay_of"] == first["run_id"] and second["pair_id"] == first["pair_id"]
     assert second["mode"] == "replay" and second["outcomes"] == first["outcomes"]
+    assert not (live / "mcp-server.log").exists() and not (replay / "mcp-server.log").exists()
+    assert "reference" not in json.loads((live / "warmup.json").read_text())
 
 
 @needs_flowgentic
-def test_run_refuses_a_live_planner_and_a_used_run_dir(tmp_path, capsys):
-    """``run`` refuses the live planner, which it does not wire yet, and ``run_once`` refuses a
-    directory that holds a run already; both with exit status 2 and nothing written."""
+def test_run_refuses_a_live_planner_without_its_services_and_a_used_run_dir(tmp_path, capsys):
+    """``run`` refuses the live planner without the model service's endpoints and key files,
+    and ``run_once`` refuses a directory that holds a run already; both with exit status 2 and
+    nothing written."""
     from impeccable.run import run_once
     from miniapp_impeccable import main
 
@@ -1364,7 +1372,7 @@ def test_run_refuses_a_live_planner_and_a_used_run_dir(tmp_path, capsys):
     argv = ["run", "--config", SMALL_PATH, "--planner", "live", "--run-dir", str(run_dir)]
     assert main(argv) == 2
     assert not run_dir.exists()
-    assert "--planner fixture" in capsys.readouterr().err
+    assert "--endpoints-file and --api-key-file" in capsys.readouterr().err
     run_dir.mkdir()
     (run_dir / "run.json").write_text("{}")
     assert run_once(SMALL, "fixture", run_dir) == 2
@@ -2056,7 +2064,10 @@ def test_run_refuses_bad_options_before_anything_runs(tmp_path, capsys):
     allocation file that is missing, not JSON or without its keys; a delay that is not
     ``TOOL:TARGET:SECONDS``, names no task tool or no target of the run; no ``--config`` nor
     ``--replay``; ``--replay`` with an option the recorded run fixes (F19); the replay of a run
-    that has not ended."""
+    that has not ended. And the live planner's options: ``--planner live`` without the
+    endpoints or key file, or with one that is missing, empty or not a list of URLs; those files
+    with another planner or a replay; an OpenRouter coordinator without its model, key file or
+    provider, or with another planner; its options without it. No message shows a key."""
     from miniapp_impeccable import main
 
     run_dir = tmp_path / "run"
@@ -2068,7 +2079,46 @@ def test_run_refuses_bad_options_before_anything_runs(tmp_path, capsys):
     (unfinished / "run.json").write_text(json.dumps({"run_id": "fixture-1"}))
     live = ["run", "--config", SMALL_PATH, "--run-dir", str(run_dir)]
     replay = ["run", "--replay", str(unfinished), "--run-dir", str(run_dir)]
+    endpoints, key, empty = tmp_path / "endpoints", tmp_path / "api-key", tmp_path / "empty"
+    not_urls, two_keys = tmp_path / "not-urls", tmp_path / "two-keys"
+    endpoints.write_text("http://127.0.0.1:9/v1\n")
+    key.write_text("fake-secret-1\n")
+    empty.write_text("\n")
+    not_urls.write_text("127.0.0.1:9\n")
+    two_keys.write_text("fake-secret-1\nfake-secret-2\n")
+    files = ["--endpoints-file", str(endpoints), "--api-key-file", str(key)]
+    planner = [*live, "--planner", "live"]
+    router = ["--coordinator", "openrouter", "--coordinator-model", "qwen/qwen3-8b"]
+    router += ["--coordinator-key-file", str(key), "--coordinator-provider", "deepinfra"]
     cases = [
+        (planner, "--endpoints-file and --api-key-file"),
+        ([*planner, "--endpoints-file", str(endpoints)], "--api-key-file"),
+        ([*planner, "--api-key-file", str(key)], "--endpoints-file"),
+        ([*planner, *files[:2], "--api-key-file", str(tmp_path / "none")], "none"),
+        ([*planner, *files[:2], "--api-key-file", str(empty)], "empty"),
+        ([*planner, *files[:2], "--api-key-file", str(two_keys)], "one line"),
+        ([*planner, "--endpoints-file", str(empty), *files[2:]], "no endpoint"),
+        ([*planner, "--endpoints-file", str(not_urls), *files[2:]], "line 1"),
+        ([*live, "--planner", "fixture", *files], "--planner live"),
+        ([*live, *files], "--planner live"),
+        ([*replay, *files], "--endpoints-file"),
+        ([*live, "--planner", "fixture", *router], "--planner live"),
+        ([*planner, *files, *router[:2]], "--coordinator-model"),
+        ([*planner, *files, *router[:4]], "--coordinator-key-file"),
+        ([*planner, *files, *router[:6]], "--coordinator-provider"),
+        ([*planner, *files, *router[:6], "--coordinator-provider", ","], "--coordinator-provider"),
+        ([*planner, *files, *router[2:]], "--coordinator openrouter"),
+        (
+            [*planner, *files, *router[:4], "--coordinator-key-file", str(empty), *router[6:]],
+            "empty",
+        ),
+        (
+            [*planner, *files, *router[:4], "--coordinator-key-file", str(two_keys), *router[6:]],
+            "one line",
+        ),
+        ([*replay, *router], "--coordinator"),
+    ]
+    cases += [
         ([*live, "--allocation-file", str(tmp_path / "none.json")], "none.json"),
         ([*live, "--allocation-file", str(bad_json)], "bad.json"),
         ([*live, "--allocation-file", str(keyless)], "gpus"),
@@ -2086,7 +2136,9 @@ def test_run_refuses_bad_options_before_anything_runs(tmp_path, capsys):
     for argv, reason in cases:
         capsys.readouterr()
         assert main(argv) == 2, argv
-        assert reason in capsys.readouterr().err, argv
+        err = capsys.readouterr().err
+        assert reason in err, argv
+        assert "fake-secret" not in err, argv
         assert not run_dir.exists(), argv
 
 
@@ -2233,3 +2285,404 @@ def test_plot_refuses_a_directory_without_tables(tmp_path, capsys):
     capsys.readouterr()
     assert main(["plot", str(tmp_path)]) == 2
     assert "runs.csv" in capsys.readouterr().err
+
+
+# ---- the live planner against a fake model server; the reference data; the probe
+
+
+@pytest.fixture(scope="module")
+def fixture_decisions(tmp_path_factory):
+    """The decisions of a two-target fixture run of small.yaml: what the fake server answers
+    (pre-flight F28)."""
+    import dataclasses
+
+    from impeccable.decisions import DecisionLog
+    from impeccable.run import run_once
+
+    run_dir = tmp_path_factory.mktemp("fixture") / "run"
+    assert run_once(dataclasses.replace(SMALL, targets=2), "fixture", run_dir) == 0
+    return DecisionLog.read(run_dir / "decisions.jsonl")
+
+
+@pytest.fixture
+def fake_openai(tmp_path_factory, fixture_decisions):
+    with FakeOpenAI(tmp_path_factory.mktemp("fleet"), fixture_decisions) as server:
+        yield server
+
+
+def live_argv(run_dir, server, *options, config=SMALL_PATH):
+    """``run --planner live`` as the block runner gives it: the files last."""
+    return [
+        "run",
+        "--config",
+        config,
+        "--planner",
+        "live",
+        *options,
+        "--run-dir",
+        str(run_dir),
+        "--endpoints-file",
+        server.endpoints,
+        "--api-key-file",
+        server.key,
+    ]
+
+
+def config_file(tmp_path, **changes) -> str:
+    """small.yaml with ``changes``, written into ``tmp_path``."""
+    import dataclasses
+
+    import yaml
+
+    path = tmp_path / "config.yaml"
+    cfg = dataclasses.replace(SMALL, **changes)
+    path.write_text(yaml.safe_dump(dataclasses.asdict(cfg), sort_keys=False))
+    return str(path)
+
+
+def assert_no_key(directory, server) -> None:
+    """No file under ``directory`` holds either of the fake server's keys."""
+    for path in Path(directory).rglob("*"):
+        if path.is_file():
+            data = path.read_bytes()
+            for secret in server.keys:
+                assert secret.encode() not in data, path
+
+
+DECIDED = ("decision_id", "tool", "args", "evidence_ids", "obs_hash")
+
+
+def decided(records, target):
+    return [{k: r[k] for k in DECIDED} for r in records if r["target"] == target]
+
+
+@needs_flowgentic
+def test_live_path_against_fake_server(tmp_path, fake_openai, fixture_decisions):
+    """``run --planner live``: both levels' agents ask the endpoints' server (HTTPTransport),
+    with the config's model and decoding and the key file's key, and make the fixture run's
+    decisions on the same evidence. The run is valid; every ModelCall names the model the
+    server reported; run.json's versions give each level's server (its model, root and vLLM
+    version); no file of the run holds the key."""
+    from miniapp_impeccable import main
+
+    run_dir = tmp_path / "run"
+    assert main(live_argv(run_dir, fake_openai, "--targets", "1")) == 0
+    run, verdict = load_and_validate(run_dir)
+    assert verdict.outcome == "valid", verdict.reasons
+    assert run.manifest["outcomes"] == {"T0": "stopped_lead"}
+    calls = events_named(run, "ModelCall")
+    assert calls and all(e["model"] == MODEL for e in calls)
+    assert {e["actor"] for e in calls} == {"live", "warmup"}
+    assert {e["provider"] for e in calls} == {"local"}
+    assert decided(run.decisions, "T0") == decided(fixture_decisions, "T0")
+    backend = {"coordinator": "live:local", "executor": "live:local"}
+    assert run.manifest["planner_backend"] == backend
+    server = {"models": [{"id": MODEL, "root": ROOT}], "vllm": VLLM}
+    local = {"provider": "local", "model": SMALL.model, "servers": [server]}
+    assert run.manifest["versions"]["model"] == {"coordinator": local, "executor": local}
+    assert fake_openai.bodies and set(fake_openai.auth) == {"key"}
+    for body in fake_openai.bodies:
+        assert _decoding(body) == DECODING and body["model"] == SMALL.model
+    warmup = json.loads((run_dir / "warmup.json").read_text())
+    assert warmup["calls"] == {"coordinator": "ok", "executor": "ok"}
+    assert warmup["reference"] == "ok" and (run_dir / "mcp-server.log").exists()
+    assert_no_key(run_dir, fake_openai)
+
+
+@needs_flowgentic
+def test_analyze_links_every_live_decision_exactly(tmp_path, fake_openai):
+    """W2: in a live run, ``analyze`` finds each decision's model call by its agent, attempt and
+    evidence ids, none by the time window, and the model-call coverage is complete."""
+    from miniapp_impeccable import main
+
+    run_dir, out = tmp_path / "run", tmp_path / "derived"
+    assert main(live_argv(run_dir, fake_openai, "--targets", "2")) == 0
+    assert main(["analyze", str(run_dir), "--out", str(out)]) == 0
+    rows = read_rows(out / "decisions.csv")
+    assert rows and {r["model_link"] for r in rows} == {"exact"}
+    (row,) = read_rows(out / "runs.csv")
+    assert float(row["coverage_model_call"]) == 1.0
+    assert row["model_calls_linked_by_time"] == "0"
+
+
+@needs_flowgentic
+def test_service_failure_outcome(tmp_path, fake_openai):
+    """A model service that fails every call of T0 (500: transient) ends T0
+    ``planner_service_failed`` once small.yaml's outage (``outage_s`` 2) has passed, and T1
+    goes on to its lead; the run is valid (F14; Task 8's outcome, end to end)."""
+    from miniapp_impeccable import main
+
+    assert SMALL.outage_s == 2
+    fake_openai.fail_always_for("T0")
+    run_dir = tmp_path / "run"
+    code = main(live_argv(run_dir, fake_openai, "--targets", "2"))
+    run, verdict = load_and_validate(run_dir)
+    assert run.manifest["outcomes"] == {"T0": "planner_service_failed", "T1": "stopped_lead"}
+    assert code == 0 and verdict.outcome == "valid", verdict.reasons
+    assert not [r for r in run.decisions if r["target"] == "T0"]
+
+
+@needs_flowgentic
+def test_openrouter_coordinator_against_fake_server(tmp_path, fake_openai, monkeypatch):
+    """``--coordinator openrouter``: the coordinator's calls go to OpenRouter's base URL (the
+    fake server here, by the module constant the tests patch), with the model, the provider
+    pinned in order with fallbacks off, and OpenRouter's key; the executors' calls go to the
+    endpoints. The coordinator's ModelCall carries the provider that served it,
+    model/replies.jsonl the cost, run.json the model and the pinning, and ``analyze`` sums the
+    cost."""
+    import impeccable.transports as transports
+    from miniapp_impeccable import main
+
+    monkeypatch.setattr(transports, "OPENROUTER", fake_openai.url)
+    router = [
+        "--coordinator",
+        "openrouter",
+        "--coordinator-model",
+        "qwen/qwen3-8b",
+        "--coordinator-key-file",
+        fake_openai.openrouter_key,
+        "--coordinator-provider",
+        "deepinfra,novita",
+    ]
+    run_dir, out = tmp_path / "run", tmp_path / "derived"
+    assert main(live_argv(run_dir, fake_openai, "--targets", "1", *router)) == 0
+    run, verdict = load_and_validate(run_dir)
+    assert verdict.outcome == "valid", verdict.reasons
+    backend = {"coordinator": "live:openrouter", "executor": "live:local"}
+    assert run.manifest["planner_backend"] == backend
+    calls = events_named(run, "ModelCall")
+    coord = [e for e in calls if e["level"] == "coordinator"]
+    assert coord and {(e["provider"], e["model"]) for e in coord} == {(PROVIDER, "qwen/qwen3-8b")}
+    executor = {(e["provider"], e["model"]) for e in calls if e["level"] == "executor"}
+    assert executor == {("local", MODEL)}
+    pinned = {"order": ["deepinfra", "novita"], "allow_fallbacks": False}
+    sent = list(zip(fake_openai.bodies, fake_openai.auth, strict=True))
+    routed = [(b, a) for b, a in sent if "provider" in b]
+    assert len(routed) == len(coord)
+    assert all(b["provider"] == pinned and b["model"] == "qwen/qwen3-8b" for b, _ in routed)
+    assert {a for _, a in routed} == {"openrouter_key"}
+    assert {a for b, a in sent if "provider" not in b} == {"key"}
+    lines = (run_dir / "model" / "replies.jsonl").read_text().splitlines()
+    replies = [r for r in map(json.loads, lines) if r["level"] == "coordinator"]
+    assert replies and all(r["cost"] == COST and r["provider"] == PROVIDER for r in replies)
+    model = run.manifest["versions"]["model"]
+    assert model["coordinator"] == {
+        "provider": "openrouter",
+        "model": "qwen/qwen3-8b",
+        "pinned": ["deepinfra", "novita"],
+        "allow_fallbacks": False,
+    }
+    server = {"models": [{"id": MODEL, "root": ROOT}], "vllm": VLLM}
+    assert model["executor"]["servers"] == [server]
+    assert main(["analyze", str(run_dir), "--out", str(out)]) == 0
+    (row,) = read_rows(out / "runs.csv")
+    assert float(row["openrouter_cost_usd"]) == pytest.approx(COST * len(replies))
+    assert_no_key(run_dir, fake_openai)
+    assert_no_key(out, fake_openai)
+
+
+@needs_flowgentic
+@pytest.mark.parametrize("bound", ["its own", "the deadline"])
+def test_a_hung_warmup_is_bounded(tmp_path, fake_openai, bound):
+    """A model service that holds the warm-up calls. Without ``--deadline`` each warm-up call
+    is cut at the warm-up's own bound, the config's ``timeout_s`` + ``outage_s``; with one, at
+    the deadline. Either way the cut is logged and written to warmup.json, and the run goes on
+    to its targets: past its own bound, T0 meets the service as it is (it answers) and reaches
+    its lead; past the deadline, T0 ends ``deadline``."""
+    from impeccable.run import PASSING
+    from miniapp_impeccable import main
+
+    fake_openai.hold("warmup", 120)
+    run_dir = tmp_path / "run"
+    if bound == "its own":
+        config = config_file(tmp_path, timeout_s=1.0, outage_s=0.5)
+        argv = live_argv(run_dir, fake_openai, "--targets", "1", config=config)
+        outcome, said = "stopped_lead", "1.5 s"
+    else:
+        argv = live_argv(run_dir, fake_openai, "--targets", "1", "--deadline", "3")
+        outcome, said = "deadline", "deadline"
+    start = time.monotonic()
+    code = main(argv)
+    took = time.monotonic() - start
+    run, verdict = load_and_validate(run_dir)
+    assert run.manifest["outcomes"] == {"T0": outcome}
+    assert code == 0 and verdict.outcome in PASSING, verdict.reasons
+    calls = json.loads((run_dir / "warmup.json").read_text())["calls"]
+    assert set(calls) == {"coordinator", "executor"}
+    for level, text in calls.items():
+        assert text.startswith(("timed out", "not sent")) and said in text, (level, text)
+    assert took < 60, took  # the held calls would hold it 120 s
+
+
+@needs_flowgentic
+def test_compound_info_through_the_reference_service(tmp_path, fixture_decisions):
+    """An executor's ``compound_info`` goes through Flowgentic's tool service to the reference
+    MCP server, which a fixture run starts at the first call. On a compound of its job it
+    answers ``compound_info_value`` for the target's seed, which the executor's next observation
+    shows; it takes no decision and no budget (the run's decisions, budget in their hashes, are
+    the fixture run's). On a compound not of the job it is refused, with a DecisionRejected,
+    and the reason reaches the next observation."""
+    from impeccable.mcp_server import compound_info_value
+
+    asked = {}
+
+    def calls(job):
+        cid = job.compounds[0]
+        asked.update(cid=cid, seed=job.target.seed)
+        return [("compound_info", {"compound": cid}), ("compound_info", {"compound": "c099999"})]
+
+    looked = FirstReply(calls)
+    code, run_dir = run_with(tmp_path, targets=1, executor=fixture_fleet_with(looked))
+    run, verdict = load_and_validate(run_dir)
+    assert code == 0 and verdict.outcome == "valid", verdict.reasons
+    assert run.manifest["outcomes"] == {"T0": "stopped_lead"}
+    assert looked.agent == "T0/d1"
+    want = json.dumps(compound_info_value(asked["cid"], asked["seed"], SMALL), sort_keys=True)
+    assert f"Reference data (compound_info):\n  {asked['cid']}: {want}" in looked.after
+    assert 'Refused: compound_info {"compound": "c099999"}' in looked.after
+    rejected = [(e["level"], e["action"]) for e in events_named(run, "DecisionRejected")]
+    assert rejected == [("executor", "compound_info")]
+    assert decided(run.decisions, "T0") == decided(fixture_decisions, "T0")
+    assert (run_dir / "mcp-server.log").exists()
+
+
+def test_compound_info_never_leaks_true_dg():
+    """The reference data never gives the true ΔG: no key names it, no value equals it, and the
+    similar compounds' range is never centred on it closer than a quarter of its half-width
+    (F33). The same compound and seed give the same data; an id outside the library is
+    refused."""
+    from impeccable.chem import compound_id, true_dg
+    from impeccable.mcp_server import compound_info_value
+
+    info = compound_info_value("c000000", seed=1, cfg=SMALL)
+    assert "dg" not in json.dumps(info).lower()
+    assert set(info) == {"compound", "mw", "logp", "similar_range"}
+    for seed in (1, 5, 77):
+        for i in range(0, SMALL.library_size, 997):
+            cid = compound_id(i)
+            info = compound_info_value(cid, seed=seed, cfg=SMALL)
+            dg = true_dg(seed, cid, SMALL)
+            lo, hi = info["similar_range"]
+            assert lo < hi and dg not in (info["mw"], info["logp"], lo, hi)
+            assert abs((lo + hi) / 2 - dg) >= (hi - lo) / 2 / 4, (seed, cid)
+            assert info == compound_info_value(cid, seed=seed, cfg=SMALL)
+    for bad in ("x", "c1", compound_id(SMALL.library_size)):
+        with pytest.raises(ValueError):
+            compound_info_value(bad, seed=1, cfg=SMALL)
+
+
+def probe_answers(cfg):
+    """The fake server's answers to the probe's observations, by their obs hash: the coordinator
+    stops on a confirmed lead and sends one that is not to S3-FG again; the executor refines a
+    compound whose S3-CG standard error is 0.6 and reports one whose is 0.2."""
+    from impeccable.probe import observations
+
+    obs = observations(cfg)
+    by_name = {
+        "coordinator/lead_confirmed": lambda o: [("stop", {"lead": o["compound"]})],
+        "coordinator/lead_not_confirmed": lambda o: [
+            ("send", {"agent_id": "fg", "message": o["compound"]})
+        ],
+        "executor/cg_se_0.6": lambda o: [("esmacs_cg", {"compound": o["compound"]})],
+        "executor/cg_se_0.2": lambda o: [("report", {"compounds": o["compounds"]})],
+    }
+    assert set(obs) == set(by_name)
+    return {o["obs_hash"]: by_name[name](o) for name, o in obs.items()}, obs
+
+
+@needs_flowgentic
+def test_probe_records_every_reply(tmp_path, fake_openai, capsys):
+    """``probe`` sends the coordinator its two observations (a lead S3-FG confirms; one whose
+    S3-FG standard error is 0.3) and an executor its two (S3-CG standard error 0.6; 0.2),
+    ``--repeats`` times each to each endpoint, with the config's model and decoding and the
+    level's tools. It creates ``--out``, writes every raw reply to probe.json with the choice
+    it makes, says per level whether the choice changed with the evidence, and exits 0 when
+    every call got a reply. No key in probe.json."""
+    from miniapp_impeccable import main
+
+    answers, obs = probe_answers(SMALL)
+    fake_openai.answer = lambda level, marker, body: answers.get(marker["obs"])
+    out = tmp_path / "block" / "probe"
+    argv = ["probe", "--config", SMALL_PATH, "--endpoints-file", fake_openai.endpoints]
+    argv += ["--api-key-file", fake_openai.key, "--repeats", "2", "--out", str(out)]
+    assert main(argv) == 0
+    data = json.loads((out / "probe.json").read_text())
+    assert data["model"] == SMALL.model and data["repeats"] == 2 and data["endpoints"] == 1
+    assert data["decoding"] == DECODING
+    assert len(data["calls"]) == 8 and all(c["replied"] for c in data["calls"])
+    assert all(c["reply"]["model"] == MODEL and c["check"] is None for c in data["calls"])
+    assert data["choices"] == {
+        "coordinator/lead_confirmed": {"stop": 2},
+        "coordinator/lead_not_confirmed": {"send": 2},
+        "executor/cg_se_0.6": {"esmacs_cg": 2},
+        "executor/cg_se_0.2": {"report": 2},
+    }
+    unchanged = {level: v["unchanged"] for level, v in data["levels"].items()}
+    assert unchanged == {"coordinator": False, "executor": False}
+    assert set(data["observations"]) == set(obs)
+    tools = {
+        "coordinator": ["screen", "send", "stop"],
+        "executor": ["dock", "esmacs_cg", "ddmd_round", "esmacs_fg", "compound_info", "report"],
+    }
+    assert len(fake_openai.bodies) == 8
+    for body in fake_openai.bodies:
+        assert _decoding(body) == DECODING and body["model"] == SMALL.model
+        assert [t["function"]["name"] for t in body["tools"]] in tools.values()
+    assert_no_key(out, fake_openai)
+    assert "probe.json" in capsys.readouterr().out
+
+
+def dead_endpoint() -> str:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    return f"http://127.0.0.1:{port}/v1"
+
+
+@needs_flowgentic
+def test_probe_bounds_every_call_and_fails_without_replies(tmp_path, fake_openai):
+    """A probe whose endpoints do not answer, one holding every call past the config's
+    ``timeout_s``, one refusing the connection: each call is bounded, probe.json says which got
+    no reply and why, and the exit status is 1."""
+    from miniapp_impeccable import main
+
+    fake_openai.hold("all", 120)
+    endpoints = tmp_path / "endpoints"
+    endpoints.write_text(f"{fake_openai.url}\n{dead_endpoint()}\n")
+    config = config_file(tmp_path, timeout_s=0.5)
+    out = tmp_path / "probe"
+    argv = ["probe", "--config", config, "--endpoints-file", str(endpoints)]
+    argv += ["--api-key-file", fake_openai.key, "--repeats", "1", "--out", str(out)]
+    start = time.monotonic()
+    assert main(argv) == 1
+    assert time.monotonic() - start < 30
+    data = json.loads((out / "probe.json").read_text())
+    assert len(data["calls"]) == 8 and data["endpoints"] == 2
+    assert not any(c["replied"] for c in data["calls"])
+    assert all(c["error"] for c in data["calls"])
+    assert data["choices"] == {name: {} for name in data["observations"]}
+
+
+def test_probe_refuses_bad_options(tmp_path, capsys):
+    """``probe`` refuses, with exit status 2 and the reason, before it sends anything: a missing
+    or unreadable endpoints or key file, one that is not a list of URLs or not one line."""
+    from miniapp_impeccable import main
+
+    endpoints, key, empty = tmp_path / "endpoints", tmp_path / "key", tmp_path / "empty"
+    endpoints.write_text("http://127.0.0.1:9/v1\n")
+    key.write_text("fake-secret-3\n")
+    empty.write_text("")
+    probe = ["probe", "--config", SMALL_PATH, "--out", str(tmp_path / "out")]
+    files = {
+        "none": (tmp_path / "none", key),
+        "no endpoint": (empty, key),
+        "empty": (endpoints, empty),
+        "line 1": (key, key),
+    }
+    for reason, (e, k) in files.items():
+        argv = [*probe, "--endpoints-file", str(e), "--api-key-file", str(k)]
+        capsys.readouterr()
+        assert main(argv) == 2, argv
+        err = capsys.readouterr().err
+        assert reason in err and "fake-secret" not in err, argv
+        assert not (tmp_path / "out").exists(), argv

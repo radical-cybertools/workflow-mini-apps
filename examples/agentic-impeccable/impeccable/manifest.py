@@ -21,7 +21,10 @@ RUN_JSON_FIELDS = {
     "runtime": "concurrent | dragon",
     "allocation": "dict (cpus, gpus, gpu_name, node, job_id) from --allocation-file, or null",
     "delay": "dict (tool, target, seconds) from --delay, or null",
-    "versions": "dict: python, wfMiniAPI, flowgentic, rhapsody, asyncflow, and model when live",
+    "versions": "dict: python, wfMiniAPI, flowgentic, rhapsody, asyncflow, and model when live "
+    "(per level: on local servers {provider: local, model, servers: [{models: [{id, root?, "
+    "revision?}], vllm, error?}]}; on OpenRouter {provider: openrouter, model, pinned, "
+    "allow_fallbacks}; live.describe)",
     "t_start": "wall time the run started",
     "outcomes": "{target: outcome}",
 }
