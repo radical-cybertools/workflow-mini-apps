@@ -223,7 +223,8 @@ def _er3_section(entries: list["Entry"], runs: list[dict]) -> list[str]:
         "## Allocated resource time (ER3)",
         "",
         "A run's window is run.json's `t_start` to `ended`, wall clock: from the start of the "
-        "run's process to its end. It holds the run's own warm-up (below), and not the time "
+        "run's process to its end. It holds the run's own warm-up (below), which starts with "
+        "the wait for the run's reference MCP server, the same in every mode, and not the time "
         "between runs. ER3 is the allocation's CPUs (core-hours) and GPUs (accelerator-hours) "
         "times that window. Runs that share a reservation (the same job on the same node) are "
         "counted once: where their windows overlap, each is charged its share, 1/k of the "
@@ -265,14 +266,29 @@ def _er3_section(entries: list["Entry"], runs: list[dict]) -> list[str]:
         )
     lines += [
         "",
-        "Each included run's warm-up, inside its window and before its `RunStarted`: one task "
-        "per task tool (warmup.json; seconds from the first submission to the last end, wall "
-        "clock) and one model call per fleet (the trace; seconds of wait and service). This is "
-        "the run's own warm-up, not the model service's start-up.",
+        "Each included run's warm-up, inside its window and before its `RunStarted`: first the "
+        "wait for the run's reference MCP server, the same in every mode (warmup.json's "
+        "`reference`; seconds; the run launched the server as it started, before its window), "
+        "then one task per task tool (warmup.json; seconds from the first submission to the "
+        "last end, wall clock) and one model call per fleet (the trace; seconds of wait and "
+        "service). This is the run's own warm-up, not the model service's start-up.",
         "",
     ]
-    head = ["run", "warm-up tasks", "tasks s", "warm-up model calls", "model calls s"]
-    keys = ("warmup_tasks", "warmup_tasks_s", "warmup_model_calls", "warmup_model_s")
+    head = [
+        "run",
+        "reference s",
+        "warm-up tasks",
+        "tasks s",
+        "warm-up model calls",
+        "model calls s",
+    ]
+    keys = (
+        "warmup_reference_s",
+        "warmup_tasks",
+        "warmup_tasks_s",
+        "warmup_model_calls",
+        "warmup_model_s",
+    )
     rows = [[f"`{r['setting']}`", *(fmt(r[k]) for k in keys)] for r in runs if r["included"]]
     return lines + _table(head, rows)
 

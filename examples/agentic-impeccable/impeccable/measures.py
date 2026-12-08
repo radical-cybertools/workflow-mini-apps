@@ -50,9 +50,10 @@ Per run:
   cancelled, cut by the run's deadline), refused calls; coverage, the part of the decisions
   an interval applies to that has it, and of a live level's decisions those with their model
   call; OpenRouter's tokens and cost, every attempt and the warm-up included.
-- The warm-up, apart (it is inside the run's window, before ``RunStarted``): its tasks from
-  the run's ``warmup.json`` (how many; first submission to last end, wall clock) and its model
-  calls from the trace (how many; their wait plus service time)."""
+- The warm-up, apart (it is inside the run's window, before ``RunStarted``): from the run's
+  ``warmup.json``, its wait for the run's reference MCP server (seconds), then its tasks (how
+  many; first submission to last end, wall clock); and its model calls from the trace (how
+  many; their wait plus service time)."""
 
 import json
 import math
@@ -435,12 +436,15 @@ def coverage(rows: list[dict]) -> dict:
 
 
 def warmup(run: Run, ix: Index, why: dict) -> dict:
-    """The run's warm-up, apart: its tasks (``warmup.json``: how many, first submission to
-    last end) and its model calls (the trace's: how many, wait plus service time)."""
+    """The run's warm-up, apart: its wait for the run's reference MCP server (``warmup.json``'s
+    ``reference``: the seconds it waited, ``wait_s``), its tasks (``warmup.json``: how many,
+    first submission to last end) and its model calls (the trace's: how many, wait plus service
+    time)."""
     calls = [c for c in ix.by_name.get("ModelCall", []) if c.get("actor") == WARMUP]
     times = [(c.get("wait_s"), c.get("service_s")) for c in calls]
     known = all(isinstance(t, (int, float)) for pair in times for t in pair)
     out = {
+        "warmup_reference_s": None,
         "warmup_tasks": None,
         "warmup_tasks_s": None,
         "warmup_model_calls": len(calls),
@@ -449,7 +453,8 @@ def warmup(run: Run, ix: Index, why: dict) -> dict:
     if not known:
         why["warm-up model"] = "a warm-up call without its wait or service time"
     try:
-        tasks = json.loads((run.run_dir / "warmup.json").read_text(encoding="utf-8"))["tasks"]
+        record = json.loads((run.run_dir / "warmup.json").read_text(encoding="utf-8"))
+        tasks = record["tasks"]
         out["warmup_tasks"] = len(tasks)
         if tasks:
             span = max(t["t_end"] for t in tasks) - min(t["t_submit"] for t in tasks)
@@ -457,6 +462,12 @@ def warmup(run: Run, ix: Index, why: dict) -> dict:
     except (OSError, TypeError, ValueError, KeyError) as exc:
         missing = run.run_dir is None or isinstance(exc, FileNotFoundError)
         why["warm-up"] = "no warmup.json" if missing else f"warmup.json unreadable: {exc}"
+        return out
+    waited = (record.get("reference") or {}).get("wait_s")
+    if isinstance(waited, (int, float)) and not isinstance(waited, bool):
+        out["warmup_reference_s"] = waited
+    else:
+        why["warm-up reference"] = "no reference record in warmup.json"
     return out
 
 

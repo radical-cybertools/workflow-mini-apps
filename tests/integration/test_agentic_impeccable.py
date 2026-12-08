@@ -1363,9 +1363,9 @@ def test_the_reference_server_is_up_before_the_run_starts(tmp_path, monkeypatch)
     its replay as a live run does, although neither planner calls ``compound_info`` (the
     fixture's rule never does; a replay gives only committed calls, and a lookup is not one).
     At ``RunStarted`` the server's process runs and the tool service's client is started, so
-    no lookup pays the start-up inside the measured window. warmup.json records the start-up:
-    its outcome, the launch and the service up (wall clock), both before ``RunStarted``, and
-    the seconds between them."""
+    no lookup pays the start-up among the targets. warmup.json records the start-up: its
+    outcome; the launch, the warm-up's wait and the service up (wall clock), all before
+    ``RunStarted``; the seconds from the launch and from the wait's start to the service up."""
     import dataclasses
 
     from impeccable import events, mcp_server
@@ -1395,28 +1395,210 @@ def test_the_reference_server_is_up_before_the_run_starts(tmp_path, monkeypatch)
         (started,) = events_named(run, "RunStarted")
         ref = json.loads((run_dir / "warmup.json").read_text())["reference"]
         assert ref["outcome"] == "ok", ref
-        assert ref["t_launch"] <= ref["t_end"] <= started["event_time"]
+        assert ref["t_launch"] <= ref["t_wait"] <= ref["t_end"] <= started["event_time"]
         assert ref["startup_s"] == pytest.approx(ref["t_end"] - ref["t_launch"], abs=0.1)
+        assert ref["wait_s"] == pytest.approx(ref["t_end"] - ref["t_wait"], abs=0.1)
+        assert 0 <= ref["wait_s"] <= ref["startup_s"]
         assert (run_dir / "mcp-server.log").exists()
 
 
 @needs_flowgentic
 def test_a_reference_server_that_does_not_launch_is_recorded(tmp_path, monkeypatch, caplog):
-    """A reference server whose process cannot be launched does not stop the run: the launch's
-    error is logged, the warm-up's wait meets it again and records it in warmup.json (no launch
-    time), and the run goes on to its targets, whose lookups would fail with it."""
+    """A reference server whose process cannot be launched does not stop the run, and is not
+    launched again: the launch's error is logged and kept as the failed start, which the
+    warm-up's wait records in warmup.json (no launch time) and an executor's two lookups meet
+    (no reference data in its next observation). One ``Popen`` in all."""
+    import subprocess
+    import types
+
     from impeccable import mcp_server
 
-    def fail(self):
+    popens = []
+
+    def fail(*args, **kwargs):
+        popens.append(args)
         raise OSError("fake: no process")
 
-    monkeypatch.setattr(mcp_server.ReferenceServer, "launch", fail)
-    code, run_dir = run_with(tmp_path, targets=1)
-    assert code == 0
+    fake = types.SimpleNamespace(
+        Popen=fail, STDOUT=subprocess.STDOUT, TimeoutExpired=subprocess.TimeoutExpired
+    )
+    monkeypatch.setattr(mcp_server, "subprocess", fake)
+
+    def calls(job):
+        return [("compound_info", {"compound": job.compounds[0]})] * 2
+
+    looked = FirstReply(calls)
+    code, run_dir = run_with(tmp_path, targets=1, executor=fixture_fleet_with(looked))
+    assert code == 0 and looked.agent == "T0/d1"
     ref = json.loads((run_dir / "warmup.json").read_text())["reference"]
     assert ref["outcome"] == "OSError: fake: no process", ref
     assert ref["t_launch"] is None and ref["startup_s"] is None
     assert "did not launch" in caplog.text
+    assert "Reference data" not in looked.after
+    assert len(popens) == 1, popens
+
+
+# A server that opens its port after argv[2] seconds and never answers on it.
+MUTE = """
+import socket, sys, time
+time.sleep(float(sys.argv[2]))
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.listen(64)
+time.sleep(120)
+"""
+
+
+@needs_flowgentic
+def test_the_reference_start_has_one_budget(tmp_path, monkeypatch):
+    """The reference service's start has one budget (``STARTUP_S``, 3 s here), from the wait
+    for the server's port to the tool service's pool connected to it: a server that opens its
+    port after 2 s and never answers ends the start near 3 s, not 2 s later."""
+    import subprocess
+
+    from impeccable import mcp_server
+
+    monkeypatch.setattr(mcp_server, "STARTUP_S", 3.0)
+
+    def launch(self):
+        self.port = mcp_server._free_port()
+        self.proc = subprocess.Popen([sys.executable, "-c", MUTE, str(self.port), "2"])
+        self.launched = (time.time(), time.monotonic())
+
+    monkeypatch.setattr(mcp_server.ReferenceServer, "launch", launch)
+    ref = mcp_server.ReferenceServer(tmp_path / "config.yaml", tmp_path / "mcp-server.log")
+
+    async def start():
+        begun = time.monotonic()
+        try:
+            await ref.client()
+            said = "up"
+        except Exception as exc:
+            said = f"{type(exc).__name__}: {exc}"
+        took = time.monotonic() - begun
+        await ref.stop()
+        return said, took
+
+    said, took = asyncio.run(start())
+    assert said != "up"
+    assert 2.5 < took < 3.75, (took, said)
+
+
+@needs_flowgentic
+def test_a_cancelled_warmup_cancels_its_tasks(tmp_path, caplog):
+    """A warm-up cancelled while its tasks run (what a stop signal does to the run's task)
+    cancels them and waits for them before it raises: none is left pending, and none leaves an
+    exception nobody retrieved (asyncio's "Task exception was never retrieved"), even one that
+    fails as it is cancelled."""
+    import gc
+    import logging
+    import types
+
+    from impeccable.driver import warmup
+
+    started, ended = asyncio.Event(), []
+
+    async def submit(tool, agent, call_id, args):
+        started.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            ended.append(call_id)
+            if tool == "fails":
+                raise RuntimeError("fake: failed as it was cancelled") from None
+            raise
+
+    class Up:
+        launched = None
+
+        async def client(self):
+            return None
+
+    ctx = types.SimpleNamespace(cfg=SMALL, warmup=[], run_dir=tmp_path)
+    agents = types.SimpleNamespace(
+        runtime=types.SimpleNamespace(submit=submit),
+        tasks={"dock": "dock", "screen": "fails"},
+        fleets={},
+        runners={},
+    )
+
+    async def scenario():
+        warming = asyncio.ensure_future(warmup(ctx, agents, None, Up()))
+        await started.wait()
+        await asyncio.sleep(0)
+        warming.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await warming
+        return [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+
+    with caplog.at_level(logging.ERROR, logger="asyncio"):
+        left = asyncio.run(scenario())
+        gc.collect()
+    assert left == []
+    assert sorted(ended) == ["warmup-dock", "warmup-screen"]
+    assert "never retrieved" not in caplog.text and "fake: failed" not in caplog.text
+
+
+# A run's stand-in: it launches the reference server, says its pid and port, and waits.
+PARENT = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+from impeccable.mcp_server import ReferenceServer
+ref = ReferenceServer(sys.argv[2], sys.argv[3])
+ref.launch()
+print(ref.proc.pid, ref.port, flush=True)
+time.sleep(600)
+"""
+
+
+def _alive(pid: int) -> bool:
+    import os
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+@needs_flowgentic
+def test_the_reference_server_dies_with_its_run(tmp_path):
+    """The reference MCP server exits when the process that launched it dies, by SIGKILL too
+    (the block runner's ``timeout --kill-after``), so that it does not outlive its run on the
+    node where the next run is measured: it checks its parent about every second."""
+    import os
+    import signal
+    import subprocess
+
+    log = tmp_path / "mcp-server.log"
+    argv = [sys.executable, "-c", PARENT, str(EXAMPLE), config_file(tmp_path), str(log)]
+    parent = subprocess.Popen(argv, stdout=subprocess.PIPE, text=True)
+    pid = None
+    try:
+        pid, port = map(int, parent.stdout.readline().split())
+        until = time.monotonic() + 60
+        while True:  # the server listens
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                assert time.monotonic() < until, log.read_text()
+                time.sleep(0.1)
+        parent.send_signal(signal.SIGKILL)
+        parent.wait(10)
+        killed = time.monotonic()
+        while _alive(pid):
+            assert time.monotonic() - killed < 5, "the server outlived its run"
+            time.sleep(0.1)
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait()
+        if pid is not None and _alive(pid):
+            os.kill(pid, signal.SIGKILL)
 
 
 @needs_flowgentic
@@ -2536,6 +2718,12 @@ def test_openrouter_coordinator_against_fake_server(tmp_path, fake_openai, monke
     assert main(["analyze", str(run_dir), "--out", str(out)]) == 0
     (row,) = read_rows(out / "runs.csv")
     assert float(row["openrouter_cost_usd"]) == pytest.approx(COST * len(replies))
+    rows = read_rows(out / "decisions.csv")
+    assert {r["level"] for r in rows} == {"coordinator", "executor"}
+    assert {r["model_link"] for r in rows if r["level"] == "coordinator"} == {"exact"}
+    assert {r["model_link"] for r in rows} == {"exact"}
+    assert float(row["coverage_model_call"]) == 1.0
+    assert row["model_calls_linked_by_time"] == "0"
     assert_no_key(run_dir, fake_openai)
     assert_no_key(out, fake_openai)
 
@@ -2730,12 +2918,15 @@ def dead_endpoint() -> str:
 def test_probe_bounds_every_call_and_fails_without_replies(tmp_path, fake_openai):
     """A probe whose endpoints do not answer, one holding every call past the config's
     ``timeout_s``, one refusing the connection: each call is bounded, probe.json says which got
-    no reply and why, and the exit status is 1."""
+    no reply and why (the error's type and text, without the endpoint's URL, host or port: a
+    call names its endpoint by its index), and the exit status is 1."""
+    from urllib.parse import urlsplit
+
     from miniapp_impeccable import main
 
     fake_openai.hold("all", 120)
-    endpoints = tmp_path / "endpoints"
-    endpoints.write_text(f"{fake_openai.url}\n{dead_endpoint()}\n")
+    endpoints, dead = tmp_path / "endpoints", dead_endpoint()
+    endpoints.write_text(f"{fake_openai.url}\n{dead}\n")
     config = config_file(tmp_path, timeout_s=0.5)
     out = tmp_path / "probe"
     argv = ["probe", "--config", config, "--endpoints-file", str(endpoints)]
@@ -2748,6 +2939,12 @@ def test_probe_bounds_every_call_and_fails_without_replies(tmp_path, fake_openai
     assert not any(c["replied"] for c in data["calls"])
     assert all(c["error"] for c in data["calls"])
     assert data["choices"] == {name: {} for name in data["observations"]}
+    first = next(c for c in data["calls"] if c["endpoint"] == 1)
+    assert not first["error"].startswith("not sent"), first
+    text = (out / "probe.json").read_text()
+    for url in (fake_openai.url, dead):
+        assert urlsplit(url).netloc not in text, (url, first["error"])
+    assert "127.0.0.1" not in text and "localhost" not in text
 
 
 def test_probe_refuses_bad_options(tmp_path, capsys):

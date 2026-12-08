@@ -19,13 +19,17 @@ such), so a hung server holds the probe one timeout, not one per call. ``DIR/pro
 completion as the server sent it), whether the run's check would accept it, and the choice it
 makes (its tools' names); per observation, how often each choice came; per level, whether the
 choice was unchanged across the two evidence sets: an unchanged choice is reported as observed.
-No key and no endpoint URL in it. The exit status: 0 when every call got a reply, 1 otherwise."""
+No key and no endpoint URL in it: a call names its endpoint by its index (the endpoints file's
+order), and an error is its type and text with every URL, and the endpoint's host and port,
+taken out (``_unlocated``). The exit status: 0 when every call got a reply, 1 otherwise."""
 
 import asyncio
 import json
+import re
 import time
 from collections import Counter
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import chem
 from .canon import digest
@@ -138,6 +142,19 @@ def observations(cfg: Config) -> dict[str, dict]:
     return out
 
 
+_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s'\"<>]+", re.IGNORECASE)
+
+
+def _unlocated(text: str, url: str) -> str:
+    """``text`` (an error's) without any URL, and without ``url``'s host and port: probe.json
+    names an endpoint by its index, not by where it is."""
+    text = _URL.sub("<endpoint>", text)
+    parts = urlsplit(url)
+    for where in filter(None, (parts.netloc, parts.hostname)):
+        text = text.replace(where, "<endpoint>")
+    return text
+
+
 def _choice(reply) -> str:
     names = sorted({c.name or "?" for c in (*reply.tool_calls, *reply.invalid_tool_calls)})
     return "+".join(names) or "no call"
@@ -169,7 +186,7 @@ async def _endpoint(i, url, key, cfg, plan, tools, checks) -> list[dict]:
             except TimeoutError:
                 call["error"] = f"timed out: no reply within timeout_s ({cfg.timeout_s:g} s)"
             except Exception as exc:  # recorded: the probe goes on with the other endpoints
-                call["error"] = f"{type(exc).__name__}: {exc}"[:500]
+                call["error"] = _unlocated(f"{type(exc).__name__}: {exc}", url)[:500]
             else:
                 call.update(replied=True, choice=_choice(reply), reply=reply.raw)
                 call["check"] = checks[o["level"]].check(reply, tools[o["level"]])

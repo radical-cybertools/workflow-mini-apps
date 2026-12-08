@@ -341,8 +341,9 @@ class _Plan:
 
 async def _run(plan: _Plan, received: list[int]) -> int:
     """The run inside its reference data's MCP server, which stops last; its process is
-    launched first, so that it comes up while the engine does. A launch that fails is logged:
-    the driver's wait meets the error again and records it, and the run goes on."""
+    launched first, so that it comes up while the engine does. A launch that fails is logged
+    and not tried again: the driver's wait meets its error and records it, the lookups fail
+    with it, and the run goes on."""
     from .mcp_server import ReferenceServer
 
     run_dir = plan.run_dir

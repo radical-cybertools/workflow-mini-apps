@@ -1,7 +1,7 @@
 """The reference-data MCP server: one tool, ``compound_info``, over Streamable HTTP, and how a
 run reaches it through Flowgentic's tool service.
 
-    python -m impeccable.mcp_server --config RUN_DIR/config.yaml --port 21234
+    python -m impeccable.mcp_server --config RUN_DIR/config.yaml --port 21234 [--parent PID]
 
 ``compound_info(compound, seed)`` answers ``compound_info_value``: seeded properties of a
 compound of the target whose workload seed is ``seed``, after ``cfg.mcp_latency_ms``, as a
@@ -17,10 +17,16 @@ runs Flowgentic's tool service (``flowgentic.tools.service.serve``) over it with
 ``SupervisedMcpPool``, in the run's own process and event loop, on ``queue.Queue``s; and gives
 the agents' runtime a started ``ToolServiceClient``. Every run, whatever its planner, launches
 the process as it starts, and waits for the service before its warm-up (``driver.warmup``), so
-that no lookup pays its start-up (about a second) after ``RunStarted``. The model calls the
-tool with ``compound`` alone;
-the run's check (``agents.ReferenceCheck``) adds the target's seed. Stateless HTTP with JSON
-responses, as the screening mini-app's reference server."""
+that no lookup pays its start-up (about a second) after ``RunStarted``. The start has one
+budget, ``STARTUP_S``, from the wait for the port to the service's pool connected; a launch or
+start that fails is the start's error, which every later call meets: nothing is launched
+twice. The model calls the tool with ``compound`` alone; the run's check
+(``agents.ReferenceCheck``) adds the target's seed. Stateless HTTP with JSON responses, as the
+screening mini-app's reference server.
+
+The server exits when the process that launched it dies (``--parent``, checked every
+``PARENT_CHECK_S``), however it died: a run killed by SIGKILL leaves no server behind on the
+node. It stays in the run's process group, which a ``timeout`` around the run signals."""
 
 import argparse
 import asyncio
@@ -32,6 +38,7 @@ import queue
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -47,9 +54,10 @@ MW_MEAN, MW_SPREAD, MW_RANGE = 380.0, 60.0, (150.0, 650.0)  # Da
 LOGP_MEAN, LOGP_SPREAD, LOGP_RANGE = 2.5, 1.0, (-1.0, 6.0)
 HALF_WIDTH = 1.5  # kcal/mol: similar_range's half-width
 PRIOR_SIGMA = 0.5  # kcal/mol: how far beyond its least offset the range's centre lies, typically
-STARTUP_S = 60.0  # how long the server may take to listen and the tool service to reach it
+STARTUP_S = 60.0  # one budget: the server to listen and the tool service to connect to it
 CALL_TIMEOUT_S = 30.0  # the tool service's limit on one call; its client waits 30 s more
 STOP_S = 5.0  # how long the stop waits for the tool service, then for the server process
+PARENT_CHECK_S = 1.0  # how often the server checks that its parent lives
 
 
 def _draw(seed: int, cid: str, code: int) -> float:
@@ -128,6 +136,7 @@ class ReferenceServer:
         self.port: int | None = None
         self.proc: subprocess.Popen | None = None
         self.launched: tuple[float, float] | None = None  # the launch: wall and monotonic time
+        self._launch_error: Exception | None = None
         self._client = None
         self._starting: asyncio.Future | None = None
         self._requests: queue.Queue = queue.Queue()
@@ -145,34 +154,44 @@ class ReferenceServer:
 
     def launch(self) -> None:
         """Start the server's process on a free port, once, and note when (``launched``); it
-        comes up while the run goes on."""
+        comes up while the run goes on, and exits if this process dies (``--parent``). A launch
+        that failed is not tried again: each later one raises its error."""
         if self.proc is not None:
             return
-        self.port = _free_port()
-        argv = [sys.executable, "-m", f"{__package__}.mcp_server"]
-        argv += ["--config", str(self.config_path), "--port", str(self.port)]
-        launched = (time.time(), time.monotonic())
-        with open(self.log_path, "w") as out:
-            self.proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, env=_env())
+        if self._launch_error is not None:
+            raise self._launch_error
+        try:
+            self.port = _free_port()
+            argv = [sys.executable, "-m", f"{__package__}.mcp_server"]
+            argv += ["--config", str(self.config_path), "--port", str(self.port)]
+            argv += ["--parent", str(os.getpid())]
+            launched = (time.time(), time.monotonic())
+            with open(self.log_path, "w") as out:
+                self.proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, env=_env())
+        except Exception as exc:
+            self._launch_error = exc
+            raise
         self.launched = launched
 
     async def client(self):
-        """The started tool service client. The first call launches the server if need be and
-        starts the service (``_start``, ``STARTUP_S`` at most); every call shares that start,
-        its client or its error. A caller cancelled while it waits leaves the start going."""
+        """The started tool service client. The first call starts it (``_start``: the launch,
+        if need be, then the service, within ``STARTUP_S``); every call shares that start, its
+        client or its error, a failed launch's included. A caller cancelled while it waits
+        leaves the start going."""
         if self._starting is None:
-            self.launch()
             self._starting = asyncio.ensure_future(self._start(STARTUP_S))
         return await asyncio.shield(self._starting)
 
     async def _start(self, timeout: float):
-        """The started tool service client, once the server listens and the service's pool is
-        connected to it, within ``timeout`` seconds; RuntimeError, or the pool's
-        ``McpUnavailable``, if not."""
+        """The started tool service client, once the server (launched here if need be) listens
+        and the service's pool is connected to it, all within ``timeout`` seconds, one budget;
+        the launch's error, RuntimeError, or the pool's ``McpUnavailable``, if not."""
         from flowgentic.tools.mcp import SupervisedMcpPool
         from flowgentic.tools.service import ToolServiceClient, serve
 
-        await self._listening(timeout)
+        until = time.monotonic() + timeout
+        self.launch()
+        await self._listening(until, timeout)
         pool = SupervisedMcpPool(self.url, clients=2, per_client=16, call_timeout=CALL_TIMEOUT_S)
         ready = asyncio.get_running_loop().create_future()
 
@@ -186,7 +205,7 @@ class ReferenceServer:
                 self._replies,
                 pool,
                 call_timeout=CALL_TIMEOUT_S,
-                connect_timeout=timeout,
+                connect_timeout=max(0.0, until - time.monotonic()),  # what is left of it
                 on_ready=on_ready,
             )
         )
@@ -200,8 +219,9 @@ class ReferenceServer:
         self._client.start()
         return self._client
 
-    async def _listening(self, timeout: float) -> None:
-        until = time.monotonic() + timeout
+    async def _listening(self, until: float, timeout: float) -> None:
+        """Wait until the server listens, by ``until`` (``time.monotonic()``); ``timeout``: the
+        start's budget, for the message."""
         while True:
             if self.proc.poll() is not None:
                 raise RuntimeError(
@@ -261,6 +281,20 @@ class ReferenceServer:
             self.proc.wait()
 
 
+def _exit_with_parent(parent: int) -> None:
+    """Exit this process (``os._exit``) once its parent is no longer ``parent``: that process
+    died, however, and this one was handed to another. Checked every ``PARENT_CHECK_S``, on a
+    daemon thread."""
+
+    def watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(PARENT_CHECK_S)
+        print(f"the process that launched this server ({parent}) is gone: exiting", flush=True)
+        os._exit(0)
+
+    threading.Thread(target=watch, name="parent-watch", daemon=True).start()
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -268,7 +302,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--config", required=True, help="the run's config (YAML)")
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--host", default="127.0.0.1")
+    p.add_argument(
+        "--parent", type=int, help="exit when this process is gone (default: the parent now)"
+    )
     a = p.parse_args(argv)
+    _exit_with_parent(a.parent if a.parent is not None else os.getppid())
     import uvicorn
 
     server = make_server(load(a.config))

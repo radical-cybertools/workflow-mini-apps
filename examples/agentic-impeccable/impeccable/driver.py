@@ -19,8 +19,8 @@ contract in ``metrics.py``).
 
 When the run's deadline passes with targets still open, they end ``deadline``, a target not
 admitted yet starts no agent, and the agents are stopped (``_cut``). A run stopped from outside
-cancels ``drive``: a running target ends ``interrupted`` (``INTERRUPTED``), one not admitted yet
-never starts.
+cancels the warm-up, which cancels its tasks and waits for them, or ``drive``: a running target
+ends ``interrupted`` (``INTERRUPTED``), one not admitted yet never starts.
 
 The warm-up is bounded, so that a service that hangs cannot hold the run before its targets
 start: the reference service's wait by its own start's bound (``mcp_server.STARTUP_S``) or the
@@ -57,9 +57,11 @@ def warmup_bound(cfg: Config) -> float:
 async def reference_up(reference, left: Callable[[], float | None]) -> dict:
     """Wait for the reference service (``reference.client()``), within the deadline when there
     is one. Its record in ``warmup.json``: ``outcome`` (``ok``, else what it came to, which is
-    logged), ``t_launch`` and ``t_end`` (wall clock: the server's launch, the wait's end) and
-    ``startup_s`` (from the one to the other, monotonic); the launch's are None when the server
-    was not launched."""
+    logged); ``t_launch``, ``t_wait`` and ``t_end`` (wall clock: the server's launch, before
+    the run's window; the wait's start and end, inside it); ``startup_s`` and ``wait_s`` (from
+    the launch and from the wait's start to its end, monotonic). The launch's are None when the
+    server was not launched."""
+    t_wait, begun = time.time(), time.monotonic()
     try:
         await asyncio.wait_for(reference.client(), left())
         said = "ok"
@@ -74,9 +76,25 @@ async def reference_up(reference, left: Callable[[], float | None]) -> dict:
     return {
         "outcome": said,
         "t_launch": launched[0] if launched else None,
+        "t_wait": t_wait,
         "t_end": t_end,
         "startup_s": end - launched[1] if launched else None,
+        "wait_s": end - begun,
     }
+
+
+async def _cancel(jobs) -> None:
+    """Cancel ``jobs`` and wait for them, up to ``CUT_WAIT_S``; the error of one that ended with
+    one is retrieved (each is logged where it matters), so asyncio reports none as lost."""
+    jobs = set(jobs)
+    for job in jobs:
+        job.cancel()
+    if not jobs:
+        return
+    done, _ = await asyncio.wait(jobs, timeout=CUT_WAIT_S)
+    for job in done:
+        if not job.cancelled():
+            job.exception()
 
 
 async def warmup(ctx: RunContext, agents, deadline_at: float | None, reference) -> None:
@@ -98,11 +116,12 @@ async def warmup(ctx: RunContext, agents, deadline_at: float | None, reference) 
         )
         for name, tool in agents.tasks.items()
     }
-    _, cut = await asyncio.wait(jobs.values(), timeout=left())
-    for job in cut:
-        job.cancel()
-    if cut:
-        await asyncio.wait(cut, timeout=CUT_WAIT_S)
+    try:
+        _, cut = await asyncio.wait(jobs.values(), timeout=left())
+    except BaseException:  # the warm-up was cancelled (the run stopped): its tasks go with it
+        await _cancel(jobs.values())
+        raise
+    await _cancel(cut)
     for name, job in jobs.items():
         if job in cut:
             log.warning("the %s warm-up task was cut: the run's deadline passed", name)

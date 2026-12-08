@@ -947,9 +947,10 @@ def test_a_run_and_its_replay_are_paired_by_ids():
     assert rep.live is live and rep.pair is not None and live.live is None
 
 
-def warmed_up(tmp_path):
-    """The hand run with its warmup.json (two tasks, 4999.00 to 4999.75 wall clock) and two
-    warm-up model calls (0.25 + 0.5 s and 0.125 + 0.125 s)."""
+def warmed_up(tmp_path, reference=True):
+    """The hand run with its warmup.json (the wait for the reference MCP server, 0.625 s; two
+    tasks, 4999.00 to 4999.75 wall clock) and two warm-up model calls (0.25 + 0.5 s and
+    0.125 + 0.125 s). ``reference=False``: a warmup.json without the reference record."""
     run = hand_run()
     run.run_dir = tmp_path
     tasks = [
@@ -957,7 +958,17 @@ def warmed_up(tmp_path):
         {"tool": "screen", "outcome": "ok", "t_submit": 4999.25, "t_end": 4999.75},
     ]
     calls = {"coordinator": "ok", "executor": "ok"}
-    (tmp_path / "warmup.json").write_text(json.dumps({"tasks": tasks, "calls": calls}))
+    record = {"tasks": tasks, "calls": calls}
+    if reference:
+        record["reference"] = {
+            "outcome": "ok",
+            "t_launch": 4997.5,
+            "t_wait": 4998.25,
+            "t_end": 4998.875,
+            "startup_s": 1.375,
+            "wait_s": 0.625,
+        }
+    (tmp_path / "warmup.json").write_text(json.dumps(record))
     warm = ((-9, "coordinator", 0.25, 0.5), (-8, "executor", 0.125, 0.125))
     for ms, level, wait, service in warm:
         run.events.insert(
@@ -980,19 +991,37 @@ def warmed_up(tmp_path):
 
 
 def test_warm_up_reported_apart(tmp_path):
-    """M1: each run's warm-up from its own warmup.json (tasks: how many, first submission to
-    last end) and its warm-up model calls (how many, wait plus service), in runs.csv and the
-    report; the report says the model service's start-up is the experiment's, per block."""
+    """M1: each run's warm-up from its own warmup.json (the wait for its reference MCP server,
+    seconds; tasks: how many, first submission to last end) and its warm-up model calls (how
+    many, wait plus service), in runs.csv and the report; the report says that the window and
+    the warm-up hold the wait for the reference MCP server, the same in every mode, and that the
+    model service's start-up is the experiment's, per block."""
     (row,) = analyze.run_table([entry(warmed_up(tmp_path))])
+    assert row["warmup_reference_s"] == pytest.approx(0.625)
     assert (row["warmup_tasks"], row["warmup_tasks_s"]) == (2, pytest.approx(0.75))
     assert (row["warmup_model_calls"], row["warmup_model_s"]) == (2, pytest.approx(1.0))
+    assert "warmup_reference_s" in analyze.RUN_COLUMNS
     report = analyze.report([entry(warmed_up(tmp_path))])
     er3 = report.split("## Allocated resource time (ER3)")[1].split("\n## ")[0]
-    assert "| `S1.live` | 2 | 0.750 | 2 | 1 |" in er3
+    assert "| run | reference s | warm-up tasks | tasks s |" in er3
+    assert "| `S1.live` | 0.625 | 2 | 0.750 | 2 | 1 |" in er3
+    window, warm = er3.split("\n\n")[1], er3.split("Each included run's warm-up")[1]
+    for said in (window, warm):
+        assert "the wait for the run's reference MCP server" in said
+        assert "the same in every mode" in said
     assert "block.json" in er3 and "the run's own warm-up" in er3
     assert "Only a run with `ended` has a window" in er3  # M5
     (bare,) = analyze.run_table([entry(hand_run())])
     assert bare["warmup_tasks"] is None and "warm-up: no warmup.json" in bare["unavailable"]
+    assert bare["warmup_reference_s"] is None
+
+
+def test_a_warm_up_without_its_reference_record(tmp_path):
+    """A warmup.json without the reference record (a run from before the record): no
+    ``warmup_reference_s``, and why; its tasks are still read."""
+    (row,) = analyze.run_table([entry(warmed_up(tmp_path, reference=False))])
+    assert row["warmup_reference_s"] is None and row["warmup_tasks"] == 2
+    assert "warm-up reference: no reference record in warmup.json" in row["unavailable"]
 
 
 def test_metrics_csv_gives_a_rows_numbers_in_one_form(tmp_path):

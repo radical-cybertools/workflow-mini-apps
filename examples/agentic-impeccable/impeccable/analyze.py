@@ -20,7 +20,7 @@ replay that did not repeat its live run measured other work. Only included runs 
   included and why not; for an included run: elapsed times, targets per second, tasks and
   compounds per stage, branch counts, outcomes, allocated resource time and its share,
   coverage (the part of the decisions an interval applies to that has it), OpenRouter's
-  tokens and cost, its warm-up model calls.
+  tokens and cost, its warm-up (the wait for its reference MCP server, tasks, model calls).
 - ``decisions.csv`` (``DECISION_COLUMNS``): one row per committed decision of the included runs,
   both levels (``measures.decisions``).
 - ``pairs.csv`` (``PAIR_COLUMNS``): each replay whose live run was given: the pair's verdict and,
@@ -81,7 +81,8 @@ RUN_COLUMNS = [
     *(f"coverage_{m.lower()}" for m in COVERED),
     *("coverage_model_call", "model_calls_linked_by_time"),
     *("openrouter_prompt_tokens", "openrouter_completion_tokens", "openrouter_cost_usd"),
-    *("warmup_tasks", "warmup_tasks_s", "warmup_model_calls", "warmup_model_s"),
+    *("warmup_reference_s", "warmup_tasks", "warmup_tasks_s"),
+    *("warmup_model_calls", "warmup_model_s"),
     "unavailable",
 ]
 PAIR_COLUMNS = [
