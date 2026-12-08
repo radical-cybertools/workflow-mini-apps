@@ -33,7 +33,8 @@ from flowgentic.tools import InProcessAgents, ToolRuntime, agent_tool, task_tool
 from pydantic import BaseModel, Field
 
 from .canon import digest
-from .commit import TASK_TOOLS, CommitOrder, EvidenceListener, RunContext
+from .commit import TASK_TOOLS, CommitOrder, EvidenceListener
+from .context import RunContext
 from .prompts import SYSTEM_COORDINATOR, SYSTEM_EXECUTOR, executor_observation, make_trim
 from .state import Refused
 from .workers import run_tool

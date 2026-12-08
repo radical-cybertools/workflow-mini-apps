@@ -29,21 +29,15 @@ logged and counted in ``errors``.
 
 What the events carry is the trace contract in ``metrics.py``."""
 
-import json
 import logging
-from collections.abc import Callable
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any
 
 from . import chem, clock
 from .canon import digest
-from .config import Config, target_seed
-from .decisions import DecisionLog
+from .context import Replies, RunContext
+from .inputs import task_input
 from .metrics import send_compounds
-from .prompts import WARMUP, JobRegistry
+from .prompts import WARMUP
 from .state import JobState, Refused, TargetState
-from .workers import TaskInput, make_input
 
 log = logging.getLogger(__name__)
 
@@ -78,131 +72,6 @@ def outcome_of(error: str | None, level: str) -> str:
     if level == "executor":
         return "executor_failed"
     return f"failed: {error}"
-
-
-def task_input(cfg: Config, target: TargetState, job: JobState | None, tool: str, args: dict):
-    """The input of a task call (``workers.make_input``) from the agent's state now: a screen's
-    batch is the next one; a dock's ``attempt``, a set's ``k`` and an S2 round's number count
-    the compound's results and calls in flight; the parents are the agent's evidence."""
-    parents = (job if job is not None else target).evidence
-    if tool == "screen":
-        batch = target.next_batch
-        return make_input(seed=target.seed, tool="ml1", cfg=cfg, batch=batch, parents=parents)
-    cid = args["compound"]
-    raw = job.raw(cid) if cid in job.compounds else {"values": [], "rounds": []}
-    fly = job.in_flight(tool, cid)
-    sets, rounds = len(raw["values"]), len(raw["rounds"])
-    common = {"seed": target.seed, "tool": tool, "cfg": cfg, "cid": cid, "parents": parents}
-    if tool == "dock":
-        exh = args["exhaustiveness"]
-        return make_input(**common, exhaustiveness=exh, attempt=sets + fly)
-    if tool == "esmacs_cg":
-        return make_input(**common, k=len(target.cg.get(cid, [])) + sets + fly)
-    if tool == "ddmd_round":
-        return make_input(**common, k=len(target.rounds.get(cid, [])) + rounds + fly + 1)
-    if tool == "esmacs_fg":
-        done = len(target.rounds.get(cid, [])) + rounds
-        return make_input(**common, k=len(target.fg.get(cid, [])) + sets + fly, rounds_done=done)
-    raise ValueError(f"unknown task tool {tool!r}")
-
-
-def warmup_input(cfg: Config, tool: str) -> TaskInput:
-    """A warm-up task's input: the tool on target 0's first compound or batch, nobody's evidence."""
-    seed = target_seed(cfg, 0)
-    if tool == "screen":
-        return make_input(seed=seed, tool="ml1", cfg=cfg, batch=0)
-    extra = {
-        "dock": {"exhaustiveness": 1, "attempt": 0},
-        "esmacs_cg": {"k": 0},
-        "ddmd_round": {"k": 1},
-        "esmacs_fg": {"k": 0, "rounds_done": 0},
-    }[tool]
-    return make_input(seed=seed, tool=tool, cfg=cfg, cid="c000000", **extra)
-
-
-@dataclass
-class _Replies:
-    """An executor job's committing replies so far: the latest one's Flowgentic ``seq``, its
-    number ``r``, its last call's ``index``, and the compounds its calls named."""
-
-    seq: int | None = None
-    r: int = 0
-    index: int = -1
-    compounds: set = field(default_factory=set)
-
-
-@dataclass
-class RunContext:
-    """What both hooks, the tools and the driver share in one run: the config, the run
-    directory, ``emit`` (``Emitter.emit``), the decision log, the targets' and jobs' states, the
-    executors' run ids (``registry``), the fleets' listeners by level, and what the hooks keep
-    between calls."""
-
-    cfg: Config
-    run_dir: Path
-    emit: Callable[..., Any]
-    log: DecisionLog
-    targets: dict[str, TargetState]
-    registry: JobRegistry = field(default_factory=JobRegistry)
-    jobs: dict[str, JobState] = field(default_factory=dict)
-    listeners: dict[str, Any] = field(default_factory=dict)  # level -> FleetListener
-    job_by_key: dict[str, str] = field(default_factory=dict)  # a send's runtime key -> its job
-    records: dict[str, dict] = field(default_factory=dict)  # runtime key -> decision record
-    reports: dict[str, dict] = field(default_factory=dict)  # job id -> its report
-    replies: dict[str, _Replies] = field(default_factory=dict)  # job id -> its numbering
-    warmup: list[dict] = field(default_factory=list)  # the warm-up tasks' records
-
-    @classmethod
-    def create(cls, cfg: Config, run_dir: Path, emit: Callable[..., Any]) -> "RunContext":
-        path = run_dir / "decisions.jsonl"
-        path.touch()
-        targets = {f"T{t}": TargetState(t, target_seed(cfg, t), cfg) for t in range(cfg.targets)}
-        return cls(cfg, run_dir, emit, DecisionLog(path), targets)
-
-    def lookup(self, agent: str) -> TargetState | JobState:
-        """An agent's state by its logical id: a target (``T0``) or a job (``T0/d3``)."""
-        if agent in self.targets:
-            return self.targets[agent]
-        return self.jobs[agent]
-
-    def who(self, agent_id: str) -> tuple[str, TargetState, JobState | None]:
-        """Flowgentic's agent id as ``(level, target, job)``: a coordinator's id is its target's;
-        an executor's run id is paired with its job by its first ``trim``."""
-        if agent_id in self.targets:
-            return "coordinator", self.targets[agent_id], None
-        job = self.jobs.get(self.registry.job_of(agent_id) or "")
-        if job is None:
-            raise Refused(f"no target or job runs as agent {agent_id}")
-        return "executor", job.target, job
-
-    def prepared(self, agent_id: str, tool: str, args: dict) -> TaskInput | None:
-        """A task call's input, for its tool's ``prepare``; None when it cannot be built, and
-        then admission refuses the call."""
-        try:
-            if agent_id == WARMUP:
-                return warmup_input(self.cfg, tool)
-            _, target, job = self.who(agent_id)
-            return task_input(self.cfg, target, job, tool, args)
-        except (KeyError, Refused, TypeError, ValueError) as exc:
-            log.warning(
-                "no input for %s's %s %s: %s: %s", agent_id, tool, args, type(exc).__name__, exc
-            )
-            return None
-
-    def write_result(self, lid: str, data: dict) -> None:
-        path = self.run_dir / "results" / f"{lid}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, sort_keys=True) + "\n")
-
-    def drain_replies(self) -> None:
-        """Append the fleets' raw replies kept so far to ``model/replies.jsonl``."""
-        rows = [r for listener in self.listeners.values() for r in listener.drain_replies()]
-        if not rows:
-            return
-        path = self.run_dir / "model" / "replies.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as f:
-            f.writelines(json.dumps(r, sort_keys=True) + "\n" for r in rows)
 
 
 def _stamp(at) -> bool:
@@ -279,7 +148,7 @@ class CommitOrder:
             r, i = target.decisions, 0
             did = f"{agent}/d{r}"
         else:
-            n = ctx.replies.setdefault(job.job_id, _Replies())
+            n = ctx.replies.setdefault(job.job_id, Replies())
             r, i = (n.r, n.index + 1) if n.seq == rc.seq else (n.r + 1, 0)
             did = f"{agent}/r{r}.{i}"
         try:

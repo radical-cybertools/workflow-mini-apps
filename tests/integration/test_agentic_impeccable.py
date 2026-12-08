@@ -1386,7 +1386,7 @@ def test_outcome_of_maps_the_model_call_limit_alike_at_both_levels():
 def committed_send(tmp_path, emit):
     """A run context whose T0 has committed the ``send`` T0/d1 (a dock job), runtime key
     ``send-key``."""
-    from impeccable.commit import RunContext
+    from impeccable.context import RunContext
 
     ctx = RunContext.create(SMALL, tmp_path, emit)
     target = ctx.targets["T0"]
@@ -1435,7 +1435,7 @@ def test_a_send_that_failed_on_the_model_call_limit_ends_the_target(tmp_path):
 
 
 def test_a_prepare_that_cannot_build_the_input_is_logged(tmp_path, caplog):
-    from impeccable.commit import RunContext
+    from impeccable.context import RunContext
 
     ctx = RunContext.create(SMALL, tmp_path, Recorder())
     assert ctx.prepared("nobody", "dock", {"compound": "c000001", "exhaustiveness": 1}) is None

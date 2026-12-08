@@ -55,8 +55,9 @@ from typing import Any
 
 import yaml
 
-from .commit import RunContext, outcome_of
+from .commit import outcome_of
 from .config import Config, config_hash, load
+from .context import RunContext
 from .decisions import DecisionLog
 from .events import Emitter
 from .manifest import mark_ended, read_run_json, write_run_json
