@@ -83,12 +83,12 @@ from .events import Emitter
 from .manifest import mark_ended, read_run_json, write_run_json
 from .metrics import OWN_DEADLINE
 from .prompts import LEVELS, WARMUP, coordinator_observation, warmup_observation
+from .validate import PASSING
 
 log = logging.getLogger(__name__)
 
 MODES = ("fixture", "live", "replay")
 RUNTIMES = ("concurrent",)  # RHAPSODY's concurrent backend; the Dragon runtime is to come
-PASSING = ("valid", "valid, metric unavailable")
 CUT_WAIT_S = 30.0  # how long the deadline's cut waits for the stopped jobs' sends to end
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)  # those AsyncFlow's engine takes
 INTERRUPTED = "interrupted"  # TargetEnded's outcome for a target running when the run is stopped

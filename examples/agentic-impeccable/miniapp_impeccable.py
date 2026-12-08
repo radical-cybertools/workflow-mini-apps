@@ -10,6 +10,9 @@ engine and reports. Every action is committed and traced before it runs.
         --replay runs/impeccable-fixture --admit 1 --run-dir runs/impeccable-replay
     python examples/agentic-impeccable/miniapp_impeccable.py validate \\
         runs/impeccable-fixture runs/impeccable-replay
+    python examples/agentic-impeccable/miniapp_impeccable.py analyze \\
+        runs/impeccable-fixture runs/impeccable-replay --out runs/derived
+    python examples/agentic-impeccable/miniapp_impeccable.py plot runs/derived
 
 `run` has workflow-mini-apps' shape: it builds the engine and its telemetry, attaches
 `wfMiniAPI.api.MiniApp`, runs the targets inside it, then shuts the engine down, stops the
@@ -21,6 +24,14 @@ answered with the decisions it committed; `--admit` may differ. The replay names
 replays, and `validate RUN_DIR REPLAY_DIR` judges the pair; `validate RUN_DIR` alone judges one
 run. Either prints the verdict as one JSON object, `{"outcome": ..., "reasons": [...]}`.
 
+`analyze RUN... --out DERIVED` validates each run again (and each replay with its run, when
+both are given) and writes the tables and the report into DERIVED: `decisions.csv`,
+`runs.csv`, `pairs.csv`, `metrics.csv` and `report.md` (`impeccable/analyze.py`). Only the runs
+and pairs that pass enter the numbers; the report says why the others are out. `plot DERIVED`
+draws the timeline and the comparison across settings from those tables, each figure beside
+the values it draws (`impeccable/plot.py`; needs matplotlib, the `plot` extra). `--live` and
+`--replay` name the timeline's runs.
+
 `--deadline SECONDS` ends the targets still open after SECONDS (counted from the start)
 `deadline`, and the run ends. `--skip-complete` leaves a run directory whose run ended as it
 is, and sets an unfinished one aside (`<dir>.cut-<n>`) before running afresh.
@@ -31,7 +42,9 @@ Exit status of `run`: 0 when the validator passes and the telemetry is complete 
 had ended already, with `--skip-complete`); else MiniApp's exit hint (3: telemetry incomplete,
 4: a check failed); 1 when the run itself failed, or a listener or the commitment failed
 (logged); 2 for a command it refuses, before anything runs. Of `validate`: 0 for `valid` and
-`valid, metric unavailable`, 1 otherwise.
+`valid, metric unavailable`, 1 otherwise. Of `analyze` and `plot`: 0 when they wrote their
+files, whatever the runs' verdicts; 2 when they refuse (a RUN that is not a directory; no
+tables, no matplotlib, or no such run to draw).
 
 The fixture planner (`--planner fixture`) answers both levels with the design's rules, on a
 laptop, with no model. The live planner is not wired into this command yet.
@@ -154,6 +167,29 @@ def parse(argv=None) -> argparse.Namespace:
     )
     v.add_argument("run", help="the run directory, or the live run of a pair")
     v.add_argument("replay", nargs="?", help="the replay of RUN")
+    a = sub.add_parser(
+        "analyze", help="tables and the run report from run directories (validated again)"
+    )
+    a.add_argument("runs", nargs="+", metavar="RUN", help="a run directory: every one attempted")
+    a.add_argument(
+        "--out",
+        required=True,
+        metavar="DERIVED",
+        help="where runs.csv, decisions.csv, pairs.csv, metrics.csv and report.md go",
+    )
+    pl = sub.add_parser("plot", help="the timeline and settings figures from analyze's tables")
+    pl.add_argument("derived", metavar="DERIVED", help="analyze's output directory")
+    pl.add_argument(
+        "--live",
+        metavar="RUN",
+        help="the timeline's live run, by run id or setting (default: the included live run "
+        "with the most targets, then the highest admission limit)",
+    )
+    pl.add_argument(
+        "--replay",
+        metavar="RUN",
+        help="the replay drawn below it (default: its replay at the same admission limit)",
+    )
     return p.parse_args(argv)
 
 
@@ -166,6 +202,10 @@ def main(argv: list[str] | None = None) -> int:
         return run(args)
     if args.command == "validate":
         return validate(args)
+    if args.command == "analyze":
+        return analyze(args)
+    if args.command == "plot":
+        return plot(args)
     raise AssertionError(f"unknown command {args.command}")
 
 
@@ -284,6 +324,38 @@ def validate(args: argparse.Namespace) -> int:
         verdict = validate_pair(args.run, args.replay)
     print(json.dumps({"outcome": verdict.outcome, "reasons": verdict.reasons}), flush=True)
     return 0 if verdict.outcome in PASSING else 1
+
+
+def analyze(args: argparse.Namespace) -> int:
+    """Write the tables and the report; 0 once written, whatever the runs' verdicts (the report
+    names them); 2 when a RUN is not a directory or DERIVED is a file."""
+    from impeccable.analyze import analyze as analyze_runs
+
+    missing = [r for r in args.runs if not Path(r).is_dir()]
+    if missing:
+        print(f"analyze: not a run directory: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    if Path(args.out).exists() and not Path(args.out).is_dir():
+        print(f"analyze: --out {args.out} is a file", file=sys.stderr)
+        return 2
+    entries = analyze_runs(args.runs, args.out)
+    kept = sum(e.included for e in entries)
+    print(f"[impeccable] {args.out}: {len(entries)} runs, {kept} included", flush=True)
+    return 0
+
+
+def plot(args: argparse.Namespace) -> int:
+    """Draw the two figures beside the CSVs of their values; 2 when DERIVED lacks analyze's
+    tables, matplotlib is missing, or the runs named are not there."""
+    from impeccable import plot as figures
+
+    try:
+        written = figures.plot(args.derived, live=args.live, replay=args.replay)
+    except (OSError, ValueError, ImportError) as exc:
+        print(f"plot: {exc}", file=sys.stderr)
+        return 2
+    print(f"[impeccable] {args.derived}: {', '.join(p.name for p in written)}", flush=True)
+    return 0
 
 
 if __name__ == "__main__":

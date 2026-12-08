@@ -32,6 +32,7 @@ from .state import SEND_CAPS, STAGE_TOOLS, STAGES, JobState, TargetState
 from .workers import _hash as input_hash_of
 
 Outcome = Literal["valid", "valid, metric unavailable", "incomplete", "invalid"]
+PASSING = ("valid", "valid, metric unavailable")  # the verdicts a run or a pair passes with
 
 # One reason per rule of the design's "The validator"
 LINK = "does not link to exactly one committed decision of its own target and agent"

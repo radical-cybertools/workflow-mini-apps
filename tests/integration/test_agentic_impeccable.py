@@ -10,6 +10,7 @@ without Flowgentic.
 """
 
 import asyncio
+import csv
 import importlib.util
 import json
 import sys
@@ -2087,3 +2088,113 @@ def test_run_refuses_bad_options_before_anything_runs(tmp_path, capsys):
         assert main(argv) == 2, argv
         assert reason in capsys.readouterr().err, argv
         assert not run_dir.exists(), argv
+
+
+# ---- analysis and figures
+
+
+needs_matplotlib = pytest.mark.skipif(
+    not _installed("matplotlib"), reason="needs matplotlib (the plot extra)"
+)
+
+
+def read_rows(path) -> list[dict]:
+    with open(path, newline="") as f:
+        return list(csv.DictReader(f))
+
+
+@needs_flowgentic
+@needs_matplotlib
+def test_analyze_and_plot(tmp_path):
+    from miniapp_impeccable import main
+
+    live = fixture_run(tmp_path / "live", targets=2)
+    rep = replay_run(tmp_path / "rep", live)
+    assert main(["analyze", str(live), str(rep), "--out", str(tmp_path / "d")]) == 0
+    m = read_rows(tmp_path / "d" / "metrics.csv")
+    ids = {"EDec1", "EDec2", "ED6", "EC4", "EW1", "ER3_core_h", "ER3_accel_h", "A2", "A8"}
+    assert ids <= {r["metric"] for r in m}
+    assert "planner backend: fixture" in (tmp_path / "d" / "report.md").read_text()
+    assert main(["plot", str(tmp_path / "d")]) == 0
+    assert (tmp_path / "d" / "timeline.png").exists()
+    assert (tmp_path / "d" / "settings.csv").exists()
+
+
+def _renamed(run_dir, run_id):
+    """``run_dir``'s run as another execution: its own run and pair ids."""
+    from impeccable.manifest import read_run_json, write_run_json
+
+    manifest = read_run_json(run_dir / "run.json")
+    manifest.update(run_id=run_id, pair_id=run_id)
+    write_run_json(run_dir / "run.json", manifest)
+
+
+@needs_flowgentic
+def test_analyze_reruns_the_validator_and_leaves_out_what_fails(tmp_path):
+    """Four attempted runs: a fixture run, its replay, a run cut short (incomplete) and a run
+    whose recorded result was changed afterwards (invalid). analyze re-runs the validator, so a
+    verdict file beside the cut run saying ``valid`` changes nothing. The two that fail are in
+    runs.csv and the report's exclusions, with why, and give no decision rows nor numbers: the
+    setting's EW1 counts one run although three runs share its setting."""
+    import shutil
+
+    from miniapp_impeccable import main
+
+    live = fixture_run(tmp_path / "live", targets=1)
+    rep = replay_run(tmp_path / "rep", live)
+    short, bad = tmp_path / "short", tmp_path / "bad"
+    shutil.copytree(live, short)
+    shutil.copytree(live, bad)
+    cut(short, keep_decisions=5)
+    _renamed(short, "fixture-short")
+    _renamed(bad, "fixture-bad")
+    (tmp_path / "short.verdict.json").write_text('{"outcome": "valid", "reasons": []}')
+    screen = bad / "results" / "T0" / "d0" / "ml1.json"
+    res = json.loads(screen.read_text())
+    res["output"]["value"]["top"][0][1] -= 1.0
+    screen.write_text(json.dumps(res))
+
+    out = tmp_path / "d"
+    assert main(["analyze", *map(str, (live, rep, short, bad)), "--out", str(out)]) == 0
+    runs = {Path(r["dir"]).name: r for r in read_rows(out / "runs.csv")}
+    verdicts = {name: (r["validator"], r["included"]) for name, r in runs.items()}
+    assert verdicts == {
+        "live": ("valid", "true"),
+        "rep": ("valid", "true"),
+        "short": ("incomplete", "false"),
+        "bad": ("invalid", "false"),
+    }
+    assert runs["short"]["excluded_because"].startswith("incomplete: run has not ended")
+    assert "delivered evidence differs from its recorded result" in runs["bad"]["excluded_because"]
+    assert runs["bad"]["ew1_s"] == ""
+    ids = {runs["live"]["run_id"], runs["rep"]["run_id"]}
+    assert {r["run_id"] for r in read_rows(out / "decisions.csv")} == ids
+    setting = runs["live"]["setting"]
+    assert runs["short"]["setting"] == runs["bad"]["setting"] == setting
+    ew1 = [
+        r
+        for r in read_rows(out / "metrics.csv")
+        if (r["scope"], r["metric"], r["setting"]) == ("setting", "EW1", setting)
+    ]
+    assert [r["n"] for r in ew1] == ["1"]
+    (pair,) = read_rows(out / "pairs.csv")
+    assert pair["validity"] == "valid" and pair["replay_run_id"] == runs["rep"]["run_id"]
+    report = (out / "report.md").read_text()
+    exclusions = report.split("## Exclusions")[1].split("\n## ")[0]
+    assert "short" in exclusions and "bad" in exclusions and "/live" not in exclusions
+
+
+def test_analyze_refuses_what_is_not_a_run_directory(tmp_path, capsys):
+    from miniapp_impeccable import main
+
+    capsys.readouterr()
+    assert main(["analyze", str(tmp_path / "nowhere"), "--out", str(tmp_path / "d")]) == 2
+    assert "nowhere" in capsys.readouterr().err and not (tmp_path / "d").exists()
+
+
+def test_plot_refuses_a_directory_without_tables(tmp_path, capsys):
+    from miniapp_impeccable import main
+
+    capsys.readouterr()
+    assert main(["plot", str(tmp_path)]) == 2
+    assert "runs.csv" in capsys.readouterr().err
