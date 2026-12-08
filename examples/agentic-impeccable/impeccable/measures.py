@@ -36,7 +36,8 @@ Per run:
   returned a result or had started and failed, and can be shorter than the time the workers
   were busy. ``EW1_run``: ``RunStarted`` to the last ``TargetEnded``.
 - ER3: the allocation's CPUs (core-hours) and GPUs (accelerator-hours) × the run's window,
-  run.json's ``t_start`` to ``ended``, × the run's share of the reservation: runs that share
+  run.json's ``t_start`` to ``ended`` (from the run's start, before its runtime and engine
+  start, to its end), × the run's share of the reservation: runs that share
   one (the same ``job_id`` on the same ``node``) are counted once, each charged ``1/k`` of the
   capacity while ``k`` of them are in it; so the runs of one reservation add up to its
   capacity × the union of their windows.

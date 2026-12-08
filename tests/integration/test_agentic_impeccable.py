@@ -1403,6 +1403,39 @@ def test_the_reference_server_is_up_before_the_run_starts(tmp_path, monkeypatch)
 
 
 @needs_flowgentic
+def test_er3_window_holds_the_runtimes_start_up(tmp_path, monkeypatch):
+    """ER3's window, run.json's ``t_start`` to ``ended``, starts with the run, before its
+    runtime starts, as report.md says: a backend that takes ``slow`` seconds to start is inside
+    it, and so is the reference server's launch. So every runtime, Dragon's pool included,
+    pays its start-up inside its run's window."""
+    import dataclasses
+    from concurrent.futures import ThreadPoolExecutor
+
+    from impeccable import run
+    from impeccable.metrics import run_metrics
+    from rhapsody.backends import ConcurrentExecutionBackend
+
+    slow, built = 1.0, []
+
+    async def make_backend(runtime, cfg):
+        built.append(time.time())
+        await asyncio.sleep(slow)
+        return await ConcurrentExecutionBackend(ThreadPoolExecutor(max_workers=cfg.workers))
+
+    monkeypatch.setattr(run, "make_backend", make_backend)
+    cfg = dataclasses.replace(SMALL, targets=1)
+    alloc = {"cpus": 1, "gpus": 0, "gpu_name": None, "node": "n", "job_id": "1"}
+    assert run.run_once(cfg, "fixture", tmp_path / "run", allocation=alloc) == 0
+    loaded, verdict = load_and_validate(tmp_path / "run")
+    assert verdict.outcome == "valid", verdict.reasons
+    t_start = loaded.manifest["t_start"]
+    assert t_start <= built[0], (t_start, built[0])
+    ref = json.loads((tmp_path / "run" / "warmup.json").read_text())["reference"]
+    assert t_start <= ref["t_launch"]
+    assert run_metrics(loaded)["ER3_core_h"] * 3600 >= slow
+
+
+@needs_flowgentic
 def test_a_reference_server_that_does_not_launch_is_recorded(tmp_path, monkeypatch, caplog):
     """A reference server whose process cannot be launched does not stop the run, and is not
     launched again: the launch's error is logged and kept as the failed start, which the

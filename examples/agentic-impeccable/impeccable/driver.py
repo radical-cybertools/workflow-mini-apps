@@ -57,10 +57,10 @@ def warmup_bound(cfg: Config) -> float:
 async def reference_up(reference, left: Callable[[], float | None]) -> dict:
     """Wait for the reference service (``reference.client()``), within the deadline when there
     is one. Its record in ``warmup.json``: ``outcome`` (``ok``, else what it came to, which is
-    logged); ``t_launch``, ``t_wait`` and ``t_end`` (wall clock: the server's launch, before
-    the run's window; the wait's start and end, inside it); ``startup_s`` and ``wait_s`` (from
-    the launch and from the wait's start to its end, monotonic). The launch's are None when the
-    server was not launched."""
+    logged); ``t_launch``, ``t_wait`` and ``t_end`` (wall clock, all inside the run's window,
+    after run.json's ``t_start``: the server's launch; the wait's start and end); ``startup_s``
+    and ``wait_s`` (from the launch and from the wait's start to its end, monotonic). The
+    launch's are None when the server was not launched."""
     t_wait, begun = time.time(), time.monotonic()
     try:
         await asyncio.wait_for(reference.client(), left())

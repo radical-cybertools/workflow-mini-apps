@@ -153,8 +153,9 @@ python examples/agentic-impeccable/miniapp_impeccable.py probe \
 
 `--help` on each command lists its options. Some of `run`'s:
 - `--targets`, `--seed`, `--admit` (targets admitted at once): instead of the config's;
-- `--deadline SECONDS`: after SECONDS from the start, the open targets end `deadline`, and the
-  run ends;
+- `--deadline SECONDS`: after SECONDS from the run's start, the open targets end `deadline`,
+  and the run ends. The run's start is the instant `run.json`'s `t_start` records, before the
+  run launches its reference server and starts its runtime and engine;
 - `--skip-complete`: leave a run directory whose run ended as it is; set an unfinished one
   aside (`<dir>.cut-<n>`) and run afresh;
 - `--label`, `--allocation-file`: recorded in `run.json`, for the analysis;
@@ -296,7 +297,7 @@ apply:
 | EDec2 | Realization: `DecisionCommitted` to `WorkerStarted` (a task) or `ExecutorStarted` (a `send`). A `send` to its job's first task is apart | s |
 | EC4 | Ready-task wait: the run's admission of a task to its `WorkerStarted`, wall clock, for a worker on the run's node | s |
 | EW1 | Elapsed time: the first task's start to the last task's end. `EW1_run`, `RunStarted` to the last `TargetEnded`, is beside it | s |
-| ER3 | Allocated resource time: the allocation's CPUs and GPUs times the run's window, a shared reservation counted once | core-hours, accelerator-hours |
+| ER3 | Allocated resource time: the allocation's CPUs and GPUs times the run's window, a shared reservation counted once. The window is `run.json`'s `t_start` to `ended`: from the run's start, the instant `--deadline` counts from, so the runtime's start-up (Dragon's worker pool) is inside it | core-hours, accelerator-hours |
 | A2 | Time to target: `RunStarted` to a target's accepted `stop` | s |
 | A8 | Iterations to target: the coordinator decisions through that `stop`. Its tasks, `A8_tasks`, are beside it | iterations |
 

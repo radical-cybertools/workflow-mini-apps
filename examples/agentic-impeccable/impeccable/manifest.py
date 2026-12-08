@@ -28,7 +28,8 @@ RUN_JSON_FIELDS = {
     "allow_fallbacks}; live.describe). No filesystem path: an id or root that is an absolute "
     "path is reduced to its snapshot hash (a path with snapshots/<hash>), else its last "
     "component (live.unpathed)",
-    "t_start": "wall time the run started",
+    "t_start": "wall time the run started (run_once's start, before the reference server, the "
+    "runtime and the engine start): ER3's window starts here, and the deadline counts from here",
     "outcomes": "{target: outcome}",
 }
 # Optional: the key is absent until the run ended.

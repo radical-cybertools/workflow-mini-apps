@@ -33,9 +33,11 @@ After the driver, the run shuts the engine down, which ends any task still runni
 deadline's cut), so the task's ``TaskFailed`` comes before ``RunEnded``, the run's last event;
 stops the telemetry, marks ``run.json`` ended and verifies the run: MiniApp's check
 ``validator`` is ``validate_run``, which passes at ``valid`` or ``valid, metric unavailable``.
-The deadline (``run --deadline``) counts from the start of ``run_once``; when it passes, the
-driver cuts the open targets, and the run ends as any run does: ``RunEnded``, run.json
-``ended``, the verdict.
+The run starts when ``run_once`` does, before the reference server's launch, the runtime's and
+the engine's start-up and the warm-up, which are all part of it: run.json's ``t_start`` (wall
+clock; the start of ER3's window, which ends at ``ended``) and the deadline (``run --deadline``,
+monotonic) count from that instant. When the deadline passes, the driver cuts the open targets,
+and the run ends as any run does: ``RunEnded``, run.json ``ended``, the verdict.
 
 ``ended`` means the run ended by itself: normally, by its deadline, or by an error it handled.
 A run stopped from outside (SIGINT, SIGTERM or SIGHUP, ``STOP_SIGNALS``; or a cancellation of
@@ -149,7 +151,7 @@ def run_once(
     (the module's docstring).
     ``describe_models``: for a live run, what served its models (``live.describe``), recorded
     as run.json's ``versions["model"]``."""
-    start = time.monotonic()
+    start, t_start = time.monotonic(), time.time()  # the run's start (the module's docstring)
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}; use one of {list(MODES)}")
     if runtime not in RUNTIMES:
@@ -191,7 +193,7 @@ def run_once(
     deadline_at = None if deadline is None else start + deadline
     exporter = _configure_otel(otel, run_id) if otel is not None else None
     received: list[int] = []  # the stop signals the run received (_stop_on_signals)
-    plan = _Plan(cfg, mode, run_dir, ids, makers, recorded, deadline_at, describe_models)
+    plan = _Plan(cfg, mode, run_dir, ids, makers, recorded, t_start, deadline_at, describe_models)
     try:
         return asyncio.run(_run(plan, received))
     except KeyboardInterrupt:  # SIGINT before the run took the signals (asyncio's own handler)
@@ -361,7 +363,8 @@ class _Plan:
     ids: dict
     makers: dict[str, FleetMaker]
     recorded: dict
-    deadline_at: float | None
+    t_start: float  # the run's start, wall clock: run.json's t_start
+    deadline_at: float | None  # the run's start + its deadline, monotonic
     describe_models: Callable[[], Awaitable[dict]] | None
 
 
@@ -434,7 +437,7 @@ async def _run_with(plan: _Plan, reference, received: list[int]) -> int:
         "admit": cfg.admit,
         **plan.recorded,
         "versions": versions,
-        "t_start": time.time(),
+        "t_start": plan.t_start,
         "outcomes": {},
     }
     write_run_json(run_dir / "run.json", manifest)

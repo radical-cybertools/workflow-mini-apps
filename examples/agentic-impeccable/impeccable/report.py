@@ -240,18 +240,20 @@ def _er3_section(entries: list["Entry"], runs: list[dict]) -> list[str]:
     lines = [
         "## Allocated resource time (ER3)",
         "",
-        "A run's window is run.json's `t_start` to `ended`, wall clock: from the start of the "
-        "run's process to its end. It holds the run's own warm-up (below), which starts with "
-        "the wait for the run's reference MCP server, the same in every mode, and not the time "
-        "between runs. ER3 is the allocation's CPUs (core-hours) and GPUs (accelerator-hours) "
-        "times that window. Runs that share a reservation (the same job on the same node) are "
-        "counted once: where their windows overlap, each is charged its share, 1/k of the "
-        "capacity while k runs are in it, so the runs of one reservation add up to its capacity "
-        "times the union of their windows (runs.csv's `er3_share`). Only a run with `ended` has "
-        "a window: a run stopped from outside (or cut by a preemption) has none, and its time "
-        "is charged to no run. Every attempted run with a window counts towards the shares, an "
-        "excluded run's too, as it held the reservation all the same; a run given twice counts "
-        "once.",
+        "A run's window is run.json's `t_start` to `ended`, wall clock: from the run's start, "
+        "before it launches its reference MCP server and starts its runtime and engine, to its "
+        "end; its `--deadline` counts from the same instant. So the window holds the runtime's "
+        "start-up (a Dragon run's worker pool included) and the run's own warm-up (below), "
+        "which starts with the wait for the run's reference MCP server, the same in every "
+        "mode; not the time between runs. ER3 is the allocation's CPUs (core-hours) and GPUs "
+        "(accelerator-hours) times that window. Runs that share a reservation (the same job on "
+        "the same node) are counted once: where their windows overlap, each is charged its "
+        "share, 1/k of the capacity while k runs are in it, so the runs of one reservation add "
+        "up to its capacity times the union of their windows (runs.csv's `er3_share`). Only a "
+        "run with `ended` has a window: a run stopped from outside (or cut by a preemption) has "
+        "none, and its time is charged to no run. Every attempted run with a window counts "
+        "towards the shares, an excluded run's too, as it held the reservation all the same; a "
+        "run given twice counts once.",
         "",
         "The model service's start-up (the server loading its model) is in no run's window: "
         "the experiment records it per block, in its `block.json`, and reports its resource "
@@ -286,7 +288,7 @@ def _er3_section(entries: list["Entry"], runs: list[dict]) -> list[str]:
         "",
         "Each included run's warm-up, inside its window and before its `RunStarted`: first the "
         "wait for the run's reference MCP server, the same in every mode (warmup.json's "
-        "`reference`; seconds; the run launched the server as it started, before its window), "
+        "`reference`; seconds; the run launched the server as it started, in its window), "
         "then one task per task tool (warmup.json; seconds from the first submission to the "
         "last end, wall clock) and one model call per fleet (the trace; seconds of wait and "
         "service). This is the run's own warm-up, not the model service's start-up.",
