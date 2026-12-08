@@ -237,7 +237,9 @@ def _mode_and_config(args: argparse.Namespace) -> tuple[str, Config]:
 
 
 def run(args: argparse.Namespace) -> int:
-    from impeccable.run import run_once, skip_complete
+    """The run's exit code (``run_once``'s); 128 + the signal's number when a signal stopped it
+    (130 for SIGINT): its run.json is not marked ended, so ``--skip-complete`` reruns it."""
+    from impeccable.run import Interrupted, run_once, skip_complete
 
     try:
         mode, cfg = _mode_and_config(args)
@@ -251,19 +253,23 @@ def run(args: argparse.Namespace) -> int:
     if args.skip_complete and skip_complete(run_dir):
         print(f"[impeccable] {run_dir}: the run ended already; left as it is", flush=True)
         return 0
-    return run_once(
-        cfg,
-        mode,
-        run_dir,
-        replay_of=args.replay,
-        admit=args.admit,
-        label=args.label,
-        otel=args.otel,
-        allocation=allocation,
-        delay=delay,
-        deadline=args.deadline,
-        runtime=args.runtime,
-    )
+    try:
+        return run_once(
+            cfg,
+            mode,
+            run_dir,
+            replay_of=args.replay,
+            admit=args.admit,
+            label=args.label,
+            otel=args.otel,
+            allocation=allocation,
+            delay=delay,
+            deadline=args.deadline,
+            runtime=args.runtime,
+        )
+    except Interrupted as exc:
+        print(f"[impeccable] {run_dir}: {exc}; it has not ended", file=sys.stderr, flush=True)
+        return exc.exit_code
 
 
 def validate(args: argparse.Namespace) -> int:

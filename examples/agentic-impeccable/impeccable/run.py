@@ -34,6 +34,14 @@ The deadline (``run --deadline``) counts from the start of ``run_once``. When it
 targets still open, they end ``deadline``, a target not admitted yet starts no agent, the agents
 are stopped, and the run ends as any run does: ``RunEnded``, run.json ``ended``, the verdict.
 
+``ended`` means the run ended by itself: normally, by its deadline, or by an error it handled.
+A run stopped from outside (SIGINT, SIGTERM or SIGHUP, ``STOP_SIGNALS``; or a cancellation of
+the task running it) did not: its running targets end ``interrupted``, one not admitted yet
+never starts, the engine is shut down and the telemetry stopped as at any end (``RunEnded``
+still last), what it wrote stays, but run.json gets no ``ended``. ``run_once`` raises
+``Interrupted`` (the CLI exits 128 + the signal's number), and ``run --skip-complete`` sets
+the directory aside and runs afresh.
+
 The planners: each level's fleet comes from a maker ``(level, ctx) -> PlannerFleet``.
 ``fixture`` and ``replay`` have defaults (``fixture_fleet``; ``replay_fleet`` over the live
 run's ``decisions.jsonl``); a ``live`` run needs both makers. Only a run that ended can be
@@ -55,7 +63,9 @@ import importlib.metadata
 import json
 import logging
 import platform
+import signal
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -80,8 +90,21 @@ MODES = ("fixture", "live", "replay")
 RUNTIMES = ("concurrent",)  # RHAPSODY's concurrent backend; the Dragon runtime is to come
 PASSING = ("valid", "valid, metric unavailable")
 CUT_WAIT_S = 30.0  # how long the deadline's cut waits for the stopped jobs' sends to end
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)  # those AsyncFlow's engine takes
+INTERRUPTED = "interrupted"  # TargetEnded's outcome for a target running when the run is stopped
 FleetMaker = Callable[[str, RunContext], Any]
 _otel: Any = None  # Flowgentic's OTel export, configured once per process
+
+
+class Interrupted(BaseException):
+    """The run was stopped by a signal (``STOP_SIGNALS``): it did not end, and its run.json is
+    not marked ended. Like ``KeyboardInterrupt``, it is not an ``Exception``. ``exit_code``:
+    128 + the signal's number, as a shell reports it (130 for SIGINT)."""
+
+    def __init__(self, signum: int):
+        self.signum = signum
+        self.exit_code = 128 + signum
+        super().__init__(f"the run was stopped by {signal.Signals(signum).name}")
 
 
 def run_once(
@@ -105,7 +128,8 @@ def run_once(
     hooks did (a listener's error, a checked call not committed: logged with their count), 2
     when it is refused (``run_dir`` holds a run already, a live run without fleet makers, the
     replay of a run that has not ended). An error of a fleet maker, or of building the agents,
-    is raised, after the engine is shut down.
+    is raised, after the engine is shut down. A signal (``STOP_SIGNALS``) stops the run: it is
+    shut down as at any end, but run.json is not marked ended, and ``Interrupted`` is raised.
 
     ``mode``: ``fixture``, ``live`` or ``replay`` (with ``replay_of``, the live run's directory;
     ``cfg`` should be the live run's, ``recorded_config``). ``admit`` replaces ``cfg.admit``.
@@ -157,8 +181,15 @@ def run_once(
     recorded = {"label": label, "runtime": runtime, "allocation": allocation, "delay": delay}
     deadline_at = None if deadline is None else start + deadline
     exporter = _configure_otel(otel, run_id) if otel is not None else None
+    received: list[int] = []  # the stop signals the run received (_stop_on_signals)
     try:
-        return asyncio.run(_run(cfg, mode, run_dir, ids, makers, recorded, deadline_at))
+        return asyncio.run(_run(cfg, mode, run_dir, ids, makers, recorded, deadline_at, received))
+    except KeyboardInterrupt:  # SIGINT before the run took the signals (asyncio's own handler)
+        raise Interrupted(signal.SIGINT) from None
+    except asyncio.CancelledError:
+        if not received:
+            raise
+        raise Interrupted(received[0]) from None
     finally:
         if exporter is not None:
             exporter.shutdown()
@@ -270,8 +301,36 @@ def _backend_name(fleet) -> str:
     return f"{listener.actor}:{listener.provider}" if listener.provider else listener.actor
 
 
+def _stop_on_signals(received: list[int]) -> None:
+    """Make each of ``STOP_SIGNALS`` stop the run: until the task running ``_run`` is done, the
+    signal cancels it, so that it does not mark run.json ended, and is appended to ``received``.
+    These handlers replace those AsyncFlow's engine installs when it is created, which would
+    shut the engine down under the running targets: they would end with made-up failures, and
+    the run would count as ended. Only in the main thread, where the engine installs its own;
+    closing the loop removes them. A signal in the moment between the engine's handlers and
+    these still reaches the engine's."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+    loop, task = asyncio.get_running_loop(), asyncio.current_task()
+
+    def stop(signum: int) -> None:
+        if task.cancel():  # False once the task is done: the run ended by itself
+            log.warning("%s: the run stops; it is not marked ended", signal.Signals(signum).name)
+            received.append(signum)
+
+    for signum in STOP_SIGNALS:
+        loop.add_signal_handler(signum, stop, signum)
+
+
 async def _run(
-    cfg: Config, mode: str, run_dir: Path, ids: dict, makers, recorded: dict, deadline_at
+    cfg: Config,
+    mode: str,
+    run_dir: Path,
+    ids: dict,
+    makers,
+    recorded: dict,
+    deadline_at,
+    received: list[int],
 ) -> int:
     from radical.asyncflow import WorkflowEngine
     from rhapsody.backends import ConcurrentExecutionBackend
@@ -283,6 +342,7 @@ async def _run(
 
     backend = await ConcurrentExecutionBackend(ThreadPoolExecutor(max_workers=cfg.workers))
     flow = await WorkflowEngine.create(backend=backend)
+    _stop_on_signals(received)
     telemetry = await flow.start_telemetry(checkpoint_path=str(run_dir / "telemetry"))
     chash = config_hash(cfg)
     params = {"mode": mode, "run_id": ids["run_id"], "config_hash": chash, "admit": cfg.admit}
@@ -322,7 +382,8 @@ async def _run(
         "outcomes": {},
     }
     write_run_json(run_dir / "run.json", manifest)
-    failed = False
+    failed = stopped = False
+    task = asyncio.current_task()
     try:
         async with app, flow.workflow_scope("impeccable"):
             async with agents.exec_host, agents.coord_host:
@@ -337,6 +398,9 @@ async def _run(
     except Exception:
         failed = True
         log.exception("the run failed")
+    except BaseException:  # stopped from outside (a signal, a cancellation): it did not end
+        stopped = True
+        raise
     finally:
         try:
             await flow.shutdown()  # it ends the tasks a deadline cut: their TaskFailed come first
@@ -347,8 +411,16 @@ async def _run(
                 await telemetry.stop()
                 ctx.drain_replies()
                 outcomes = {tid: state.outcome for tid, state in ctx.targets.items()}
-                mark_ended(run_dir / "run.json", outcomes, time.time())
+                # also stopped when the cancellation came during this end, or an error took its
+                # place on the way out
+                stopped = stopped or task.cancelling() > 0
+                if stopped:
+                    log.warning("the run was stopped before it ended: run.json has no ended")
+                else:
+                    mark_ended(run_dir / "run.json", outcomes, time.time())
                 app.verify()
+    if stopped:  # an error raised while it stopped took the cancellation's place
+        raise asyncio.CancelledError
     report = app.report
     said = verdicts[-1].outcome if verdicts else "not run"
     print(
@@ -412,19 +484,25 @@ async def _warmup(ctx: RunContext, agents) -> None:
 
 async def _drive(ctx: RunContext, agents, deadline_at: float | None) -> None:
     """The targets, at most ``cfg.admit`` at once, started in target order; at ``deadline_at``
-    (``time.monotonic()``), if they have not all ended, ``_cut``."""
+    (``time.monotonic()``), if they have not all ended, ``_cut``. Cancelled, it cancels the
+    targets and waits for them before it raises."""
     gate = asyncio.Semaphore(ctx.cfg.admit)
 
     async def one(tid: str) -> None:
         async with gate:
             await _target(ctx, agents, tid)
 
-    runs = asyncio.ensure_future(asyncio.gather(*(one(tid) for tid in ctx.targets)))
-    left = None if deadline_at is None else max(0.0, deadline_at - time.monotonic())
-    done, _ = await asyncio.wait({runs}, timeout=left)
-    if not done:
-        await _cut(ctx, agents)
-    await runs
+    runs = asyncio.gather(*(one(tid) for tid in ctx.targets))
+    try:
+        left = None if deadline_at is None else max(0.0, deadline_at - time.monotonic())
+        done, _ = await asyncio.wait({runs}, timeout=left)
+        if not done:
+            await _cut(ctx, agents)
+        await runs
+    except BaseException:  # stopped from outside, or the cut failed: no target runs on
+        runs.cancel()  # a running one ends INTERRUPTED, one not admitted yet never starts
+        await asyncio.wait({runs})  # their TargetEnded come before RunEnded
+        raise
 
 
 async def _cut(ctx: RunContext, agents) -> None:
@@ -468,10 +546,15 @@ async def _target(ctx: RunContext, agents, tid: str) -> None:
             result, _ = await agents.coord_host.submit(Agent(id=tid, input=first))
             if state.outcome is None and result.status == "failed":
                 state.outcome = outcome_of(result.error, "coordinator")
-                if reason_of(result.error):
-                    ctx.reasons[tid] = reason_of(result.error)
+                why = reason_of(result.error)
+                if why:
+                    ctx.reasons[tid] = why
             elif state.outcome is None:
                 state.outcome = f"failed: the coordinator ended {result.status}"
+    except asyncio.CancelledError:  # the run was stopped from outside (_drive): it does not end
+        if state.outcome is None:
+            state.outcome = INTERRUPTED
+        raise
     except Exception as exc:
         log.exception("target %s failed", tid)
         if state.outcome is None:

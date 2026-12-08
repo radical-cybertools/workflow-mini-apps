@@ -37,7 +37,7 @@ from . import chem, clock
 from .canon import digest
 from .context import Replies, RunContext
 from .inputs import task_input
-from .metrics import LIVE_ENDED, send_compounds
+from .metrics import LIVE_ENDED, OWN_DEADLINE, send_compounds
 from .prompts import WARMUP
 from .state import JobState, Refused, TargetState
 
@@ -90,10 +90,12 @@ def _stamp(at) -> bool:
     return isinstance(at, dict) and all(isinstance(at.get(k), t) for k, t in kinds.items())
 
 
-def _cancelled(target: TargetState) -> str:
-    """A cancelled call's ``TaskFailed`` reason: ``deadline`` when the run's deadline ended its
-    target (the driver sets the outcome before it stops the agents), else ``cancelled``."""
-    return "deadline" if target.outcome == "deadline" else "cancelled"
+def _cancelled(ctx: RunContext, tid: str) -> str:
+    """A cancelled call's ``TaskFailed`` reason: ``deadline`` when the run's own deadline ended
+    its target (the driver records ``OWN_DEADLINE`` before it stops the agents), else
+    ``cancelled``: also for a replay's target that ended ``deadline`` where its live run did
+    (``LIVE_ENDED``), which is not this run's deadline."""
+    return "deadline" if ctx.reasons.get(tid) == OWN_DEADLINE else "cancelled"
 
 
 def _child(did: str, tool: str) -> str:
@@ -356,7 +358,8 @@ class EvidenceListener:
                 return
             reason, outcome = f"invalid result: {why}", "invalid"
         else:
-            reason = _cancelled(target) if outcome == "cancelled" else record.error or "failed"
+            cancelled = outcome == "cancelled"
+            reason = _cancelled(ctx, rec["target"]) if cancelled else record.error or "failed"
         ctx.emit("TaskFailed", reason=reason, outcome=outcome, **who)
         if job is not None:
             job.release(tool, rec["args"]["compound"])
@@ -430,14 +433,15 @@ class EvidenceListener:
                 log.error("the report of %s changed after it was recorded", did)
             ctx.emit("EvidenceUsable", logical_task_id=lid, payload_hash=h, **who)
         elif record.outcome == "canceled":  # stopped from outside: whoever stopped it ends it
-            ctx.emit("TaskFailed", logical_task_id=did, reason=_cancelled(target), **who)
+            ctx.emit("TaskFailed", logical_task_id=did, reason=_cancelled(ctx, tid), **who)
         else:
             if target.outcome is None:
                 said = record.reply.text if record.reply is not None else record.outcome
                 failed = record.outcome == "failed"
                 target.outcome = outcome_of(said, "executor") if failed else "executor_failed"
-                if failed and reason_of(said):
-                    ctx.reasons[tid] = reason_of(said)
+                why = reason_of(said) if failed else ""
+                if why:
+                    ctx.reasons[tid] = why
             ctx.emit("TaskFailed", logical_task_id=did, reason=target.outcome, **who)
         run_id = ctx.registry.run_of(did)
         if run_id is not None and "executor" in ctx.listeners:

@@ -1422,6 +1422,40 @@ def test_a_cancelled_send_is_cancelled_not_an_executor_failure(tmp_path):
     assert target.outcome is None and ctx.ended_jobs == {"T0/d1"}
 
 
+def screen_record(outcome):
+    """A ``TaskRecord`` for T0's screen ``T0/d0`` (runtime key ``screen-key``), as the runtime's
+    listener gets it."""
+    from types import SimpleNamespace
+
+    info = SimpleNamespace(tool="screen", key="screen-key", agent_id="T0", call_id="c0", kwargs={})
+    return SimpleNamespace(
+        info=info, outcome=outcome, uid="task.0", attempt=0, error=None, value=None
+    )
+
+
+@pytest.mark.parametrize("own_deadline", [True, False])
+def test_only_the_runs_own_deadline_cuts_with_reason_deadline(tmp_path, own_deadline):
+    """A cancelled task or ``send`` has ``reason="deadline"`` only when the run's own deadline
+    ended its target; in a target a replay ended ``deadline`` where its live run ended it
+    (``LIVE_ENDED``), it is ``cancelled``, as anywhere else."""
+    from impeccable.commit import EvidenceListener
+    from impeccable.metrics import LIVE_ENDED, OWN_DEADLINE
+
+    emit = Recorder()
+    ctx, target = committed_send(tmp_path, emit)
+    target.outcome = "deadline"
+    ctx.reasons["T0"] = OWN_DEADLINE if own_deadline else LIVE_ENDED.format("deadline")
+    screen = {"decision_id": "T0/d0", "tool": "screen", "args": {}}
+    ctx.records["screen-key"] = {**screen, "target": "T0", "level": "coordinator", "agent": "T0"}
+    listener = EvidenceListener(ctx)
+    listener(screen_record("cancelled"))
+    listener(send_record("canceled"))
+    assert listener.errors == 0
+    said = "deadline" if own_deadline else "cancelled"
+    failed = [(e["logical_task_id"], e["outcome"], e["reason"]) for e in emit.named("TaskFailed")]
+    assert failed == [("T0/d0/ml1", "cancelled", said), ("T0/d1", "cancelled", said)]
+
+
 def test_a_send_that_failed_on_the_model_call_limit_ends_the_target(tmp_path):
     """The job's run failed because its model needed too many calls: the target ends
     ``planner_invalid_output``, and the ``send``'s ``TaskFailed`` says so."""
@@ -1615,10 +1649,12 @@ def test_warmup_task_failures_are_logged(tmp_path, monkeypatch, caplog):
 # ---- replays, pairs, admission limits, delays and deadlines, through the script
 
 # A send in flight at the deadline: T0's docks are held HELD's seconds, and the run's deadline
-# passes CUT_AT seconds after its start, well after T0's dock job started (about 0.6 s on a
-# laptop) and well before its docks end. The engine's shutdown waits for the held threads, so
-# such a run takes about 5 s.
-HELD, CUT_AT = "dock:T0:4", 2.5
+# passes CUT_AT seconds after its start (run_once's, engine build and warm-up included). The
+# margins: T0's dock job starts about 0.6 s after the start on a laptop, so the cut comes about
+# 4.4 s after it (a start-up 8 times slower still passes); the docks end at least 8 s after the
+# start, so at least 3 s after the cut, however slow the start-up. The engine's shutdown waits
+# for the held threads, so such a run takes about 9 s.
+HELD, CUT_AT = "dock:T0:8", 5
 
 
 def _options(run_dir, admit, delay, deadline) -> list[str]:
@@ -1854,6 +1890,59 @@ def test_deadline_outcome(tmp_path, cut_live):
     assert {e["target"]: e["reason"] for e in target_ended(rep)} == {"T0": said, "T1": said}
     v = validate_pair(live, rep)
     assert v.outcome in PASSING, v.reasons
+
+
+@needs_flowgentic
+@pytest.mark.parametrize("signame", ["SIGINT", "SIGTERM"])
+def test_an_interrupted_run_has_not_ended(tmp_path, signame):
+    """A run stopped from outside is not finished: SIGINT (what the block runner sends at its
+    limit) or SIGTERM while T0's docks run makes the run cancel its targets (T0 ends
+    ``interrupted``; T1, waiting for admission, never starts), shut the engine and the telemetry
+    down, keep what it wrote, and exit 128 + the signal's number without marking run.json
+    ``ended``. AsyncFlow's engine takes SIGTERM too, so Python's default (end the process at
+    once) does not apply. ``--skip-complete`` then sets the run aside and runs afresh."""
+    import signal
+    import subprocess
+    import time
+
+    from impeccable.metrics import load_run
+    from impeccable.run import INTERRUPTED
+    from impeccable.validate import validate_run
+
+    sig = signal.Signals[signame]
+
+    run_dir = tmp_path / "run"
+    script = EXAMPLE / "miniapp_impeccable.py"
+    argv = [sys.executable, str(script), "run", "--config", SMALL_PATH, "--targets", "2"]
+    argv += ["--admit", "1", "--delay", "dock:T0:3", "--run-dir", str(run_dir)]
+    log = tmp_path / "run.log"
+    with log.open("w") as out:
+        proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT)
+        try:
+            decisions, until = run_dir / "decisions.jsonl", time.monotonic() + 120
+            while not (decisions.exists() and '"tool":"dock"' in decisions.read_text()):
+                assert proc.poll() is None, log.read_text()
+                assert time.monotonic() < until, "the run never docked"
+                time.sleep(0.05)
+            proc.send_signal(sig)
+            code = proc.wait(timeout=120)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    said = log.read_text()
+    assert code == 128 + sig, said
+    run = load_run(run_dir)
+    assert "ended" not in run.manifest and validate_run(run_dir).outcome == "incomplete"
+    assert [r["tool"] for r in run.decisions][:2] == ["screen", "send"]
+    assert [e["target"] for e in events_named(run, "TargetStarted")] == ["T0"]
+    assert [e["outcome"] for e in target_ended(run_dir)] == [INTERRUPTED]
+    assert {e["reason"] for e in events_named(run, "TaskFailed")} == {"cancelled"}
+    assert "target T1 failed" not in said
+    (ended,) = events_named(run, "RunEnded")
+    assert run.events[-1] is ended
+    fixture_run(run_dir, targets=2, extra=["--skip-complete"])
+    assert "ended" not in json.loads((tmp_path / "run.cut-1" / "run.json").read_text())
+    assert validate_run(run_dir).outcome == "valid"
 
 
 @needs_flowgentic

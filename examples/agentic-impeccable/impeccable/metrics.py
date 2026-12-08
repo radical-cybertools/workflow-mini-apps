@@ -23,9 +23,10 @@ What the events must carry, besides ``target``, ``level``, ``agent``, ``t_mono_n
   task is a ``TaskFailed`` with ``outcome="cancelled"`` and ``reason="cancelled"``; a failed or
   cancelled ``send`` a ``TaskFailed`` with the ``send``'s ``decision_id`` and ``agent``, whose
   ``logical_task_id`` is the job. The trace spells it ``cancelled`` only: Flowgentic's
-  ``canceled`` (a stopped agent call) is written so. A task or ``send`` the run's deadline cut
-  has ``reason="deadline"``. A refused call reaches no runtime: a ``DecisionRejected`` and no
-  record.
+  ``canceled`` (a stopped agent call) is written so. A task or ``send`` the run's own deadline
+  cut has ``reason="deadline"`` (not one whose target a replay ended ``deadline`` where its live
+  run did: that is ``cancelled``). A refused call reaches no runtime: a ``DecisionRejected`` and
+  no record.
 - ``RunEnded`` is the run's last event: the engine is shut down first, so a task it ended
   (a deadline's cut) has its ``TaskFailed`` before it.
 - A report's ``ResultReady`` comes from the ``report`` decision, at the executor level.
@@ -33,10 +34,11 @@ What the events must carry, besides ``target``, ``level``, ``agent``, ``t_mono_n
   decision it answers (the task's call; for a report, the ``send``), so ``agent`` is the agent
   it is delivered to; ``payload_hash``. For a report ``outcome`` may give the agent call's
   status: ``input_required`` is a job's normal end, as ``completed`` is.
-- ``TargetEnded``: ``outcome``, the target's; ``reason`` why it ended there when the run's
-  records must say: ``OWN_DEADLINE`` for a target the run's own ``--deadline`` ended,
-  ``LIVE_ENDED`` (with the outcome) for a replay's target that ended where its live run ended
-  it, having used every recorded decision of its agent; else empty.
+- ``TargetEnded``: ``outcome``, the target's (``interrupted`` for one running when the run was
+  stopped from outside, which leaves run.json without ``ended``); ``reason`` why it ended there
+  when the run's records must say: ``OWN_DEADLINE`` for a target the run's own ``--deadline``
+  ended, ``LIVE_ENDED`` (with the outcome) for a replay's target that ended where its live run
+  ended it, having used every recorded decision of its agent; else empty.
 
 Intervals use ``t_mono_ns`` of two events on one ``clock_domain``; otherwise they are None and
 the row says why. Nothing here writes; only ``load_run`` reads files."""
