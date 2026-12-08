@@ -77,7 +77,8 @@ max_tokens: 2048
 tool_choice: required
 thinking: false
 max_attempts: 2
-max_model_calls: 60
+# Per agent, both levels: a coordinator that loops can need more than 60 calls.
+max_model_calls: 100
 timeout_s: 120.0
 outage_s: 60.0
 mcp_latency_ms: 0
