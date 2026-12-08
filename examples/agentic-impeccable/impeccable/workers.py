@@ -9,6 +9,7 @@ call has the same hash."""
 
 import time
 from types import SimpleNamespace
+from typing import Any, TypedDict
 
 from . import chem, clock
 from .canon import digest
@@ -25,6 +26,22 @@ TOOLS = {
 _HASHED = ("target_seed", "cid", "batch", "tool", "args", "k", "rounds_done", "params", "parents")
 
 
+class TaskInput(TypedDict, total=False):
+    """The keys of a task input; ``cid`` is set for a compound tool and ``batch`` for ``ml1``."""
+
+    target_seed: int
+    cid: str | None
+    batch: int | None
+    tool: str
+    args: dict[str, Any]
+    k: int | None
+    rounds_done: int | None
+    params: dict[str, Any]
+    parents: list[list[str]]
+    input_hash: str
+    work: dict[str, Any]
+
+
 def work_for(tool: str, cfg, **kw) -> dict:
     """The kernel work of one call: ``reps`` repetitions, 0 when there is no kernel or no scale."""
     action = TOOLS[tool][0]
@@ -37,7 +54,7 @@ def work_for(tool: str, cfg, **kw) -> dict:
     return {"kernel": cfg.kernel, "size": cfg.kernel_size, "reps": reps, "device": device}
 
 
-def _hash(inp: dict) -> str:
+def _hash(inp: TaskInput) -> str:
     return digest({k: inp[k] for k in _HASHED})
 
 
@@ -52,10 +69,10 @@ def make_input(
     rounds_done: int | None = None,
     parents: list | None = None,
     **args,
-) -> dict:
+) -> TaskInput:
     """The input of one tool call. ``args`` holds ``exhaustiveness`` and ``attempt`` for a dock;
     ``k`` is the set number (CG, FG) or the round number (S2)."""
-    inp = {
+    inp: TaskInput = {
         "target_seed": seed,
         "cid": cid,
         "batch": batch,
@@ -95,7 +112,7 @@ def _burn(work: dict) -> None:
         run_kernel(work["kernel"], device=device, size=work["size"])
 
 
-def _value(inp: dict) -> dict:
+def _value(inp: TaskInput) -> dict:
     cfg = SimpleNamespace(**inp["params"])
     seed, cid, k, args = inp["target_seed"], inp["cid"], inp["k"], inp["args"]
     tool = inp["tool"]
@@ -112,7 +129,7 @@ def _value(inp: dict) -> dict:
     raise ValueError(f"unknown tool {tool!r}")
 
 
-def run_tool(inp: dict) -> dict:
+def run_tool(inp: TaskInput) -> dict:
     """Run one tool call: check the input, compute the value, burn the work, date both ends."""
     started = clock.now()
     if _hash(inp) != inp["input_hash"]:

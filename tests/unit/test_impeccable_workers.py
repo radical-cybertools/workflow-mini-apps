@@ -21,7 +21,13 @@ from impeccable.chem import (  # noqa: E402
 )
 from impeccable.clock import now  # noqa: E402
 from impeccable.config import load, target_seed  # noqa: E402
-from impeccable.workers import kernel_once, make_input, run_tool, work_for  # noqa: E402
+from impeccable.workers import (  # noqa: E402
+    TaskInput,
+    kernel_once,
+    make_input,
+    run_tool,
+    work_for,
+)
 
 SMALL_PATH = str(EXAMPLE / "configs" / "small.yaml")
 SMALL = load(SMALL_PATH)
@@ -115,3 +121,8 @@ def test_clock_domain_shape():
     assert len(d["clock_domain"]) > len(d["host"]) + 1
     assert set(d) == {"t_mono_ns", "t_wall", "clock_domain", "host", "pid"}
     assert now()["clock_domain"] == d["clock_domain"]
+
+
+def test_task_input_keys_match_make_input():
+    inp = make_input(seed=1, tool="esmacs_cg", cid="c000000", k=1, cfg=SMALL)
+    assert set(inp) == set(TaskInput.__annotations__)
