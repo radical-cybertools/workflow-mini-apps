@@ -23,7 +23,8 @@ checks the result; a valid one is recorded under ``results/<logical id>.json``, 
 state, and followed by ``TaskDone`` and ``EvidenceUsable``. A ``send`` that ended with the job's
 report (``input_required``, the job's normal end) applies the report to the target. Failures
 are ``TaskFailed``: ``outcome`` is Flowgentic's (``error``, ``lost``, ``cancelled``; a
-``send``'s reply status), or ``invalid`` for a result that is not the evidence its decision
+``send``'s reply status, its ``canceled`` written ``cancelled`` as for a task, so the trace
+spells it one way), or ``invalid`` for a result that is not the evidence its decision
 asked for; a cancelled call's ``reason`` is ``cancelled``, or ``deadline`` when the run's
 deadline cut it. It never raises: its errors are logged and counted in ``errors``. It notes each
 job whose ``send`` ended (``RunContext.ended_jobs``) for the driver's deadline.
@@ -419,7 +420,9 @@ class EvidenceListener:
         job = ctx.jobs[did]
         target, tid = job.target, f"T{job.target.t}"
         who = {"target": tid, "level": "coordinator", "agent": tid, "decision_id": did}
-        who.update(action="send", stage=job.stage, outcome=record.outcome)
+        # Flowgentic spells a stopped agent call "canceled"; the trace has one word, "cancelled"
+        outcome = "cancelled" if record.outcome == "canceled" else record.outcome
+        who.update(action="send", stage=job.stage, outcome=outcome)
         report = ctx.reports.get(did)
         if record.outcome in ("input_required", "completed") and report is not None:
             lid, h = f"{did}/report", digest(report)

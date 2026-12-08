@@ -20,10 +20,14 @@ What the events must carry, besides ``target``, ``level``, ``agent``, ``t_mono_n
 - ``WorkerStarted``, ``ResultReady``, ``TaskDone``, ``TaskFailed``: ``decision_id`` (the call's),
   ``logical_task_id``, ``task_id`` (the AsyncFlow uid, shared by an attempt's events);
   ``ResultReady`` the ``payload_hash``; ``TaskDone`` the driver's ``t_admit_wall``. A cancelled
-  task is a ``TaskFailed`` with ``reason="cancelled"``; a failed or cancelled ``send`` a
-  ``TaskFailed`` with the ``send``'s ``decision_id`` and ``agent``, whose ``logical_task_id`` is
-  the job. A task or ``send`` the run's deadline cut has ``reason="deadline"``. A refused call
-  reaches no runtime: a ``DecisionRejected`` and no record.
+  task is a ``TaskFailed`` with ``outcome="cancelled"`` and ``reason="cancelled"``; a failed or
+  cancelled ``send`` a ``TaskFailed`` with the ``send``'s ``decision_id`` and ``agent``, whose
+  ``logical_task_id`` is the job. The trace spells it ``cancelled`` only: Flowgentic's
+  ``canceled`` (a stopped agent call) is written so. A task or ``send`` the run's deadline cut
+  has ``reason="deadline"``. A refused call reaches no runtime: a ``DecisionRejected`` and no
+  record.
+- ``RunEnded`` is the run's last event: the engine is shut down first, so a task it ended
+  (a deadline's cut) has its ``TaskFailed`` before it.
 - A report's ``ResultReady`` comes from the ``report`` decision, at the executor level.
 - ``EvidenceUsable``: ``logical_task_id`` = the evidence id; ``decision_id`` and ``agent`` of the
   decision it answers (the task's call; for a report, the ``send``), so ``agent`` is the agent

@@ -1406,8 +1406,9 @@ def send_record(outcome, text=None):
 
 def test_a_cancelled_send_is_cancelled_not_an_executor_failure(tmp_path):
     """A ``send`` stopped from outside (Flowgentic's ``canceled``, with no reply) is a
-    ``TaskFailed`` with ``reason="cancelled"`` (F35) for the job; the target's outcome is left
-    to whoever ended it."""
+    ``TaskFailed`` with ``reason="cancelled"`` (F35) for the job, and its outcome is spelled
+    ``cancelled`` too, as a task's is: one word in the trace. The target's outcome is left to
+    whoever ended it."""
     from impeccable.commit import EvidenceListener
 
     emit = Recorder()
@@ -1417,8 +1418,8 @@ def test_a_cancelled_send_is_cancelled_not_an_executor_failure(tmp_path):
     assert listener.errors == 0
     (failed,) = emit.named("TaskFailed")
     assert (failed["decision_id"], failed["logical_task_id"]) == ("T0/d1", "T0/d1")
-    assert failed["reason"] == "cancelled" and failed["outcome"] == "canceled"
-    assert target.outcome is None
+    assert failed["reason"] == "cancelled" and failed["outcome"] == "cancelled"
+    assert target.outcome is None and ctx.ended_jobs == {"T0/d1"}
 
 
 def test_a_send_that_failed_on_the_model_call_limit_ends_the_target(tmp_path):
@@ -1694,6 +1695,33 @@ def verdict_of(capsys, *dirs):
     return code, json.loads(capsys.readouterr().out)
 
 
+@pytest.fixture(scope="module")
+def cut_live(tmp_path_factory):
+    """A live run of two targets, one admitted at a time, that its deadline cut with T0's dock
+    job in flight (its docks held); shared by the tests that only read it."""
+    live = tmp_path_factory.mktemp("cut") / "live"
+    return fixture_run(live, targets=2, admit=1, delay=HELD, deadline=CUT_AT)
+
+
+def assert_cut_ends_before_run_ended(run) -> None:
+    """In a run its deadline cut with T0's docks running: ``RunEnded`` is the trace's last
+    event, in the file and in time; every dock is a ``TaskFailed`` (``cancelled``, reason
+    ``deadline``) before it; and nothing in the trace spells it ``canceled``."""
+    (ended,) = events_named(run, "RunEnded")
+    assert run.events[-1] is ended
+    assert ended["t_mono_ns"] == max(e["t_mono_ns"] for e in run.events)
+    docks = [f"{r['decision_id']}/task" for r in run.decisions if r["tool"] == "dock"]
+    failed = {e["logical_task_id"]: e for e in events_named(run, "TaskFailed")}
+    assert docks and set(docks) <= set(failed)
+    for lid in docks:
+        e = failed[lid]
+        assert (e["outcome"], e["reason"]) == ("cancelled", "deadline"), e
+        assert e["t_mono_ns"] < ended["t_mono_ns"]
+    assert not [e for e in events_named(run, "TaskDone") if e["logical_task_id"] in docks]
+    spelled = {e.get(k) for e in run.events for k in ("outcome", "reason")}
+    assert "canceled" not in spelled and "cancelled" in spelled
+
+
 @needs_flowgentic
 def test_replay_pair_valid(tmp_path, capsys):
     """A live run of two targets and its replay (``run --replay``) with one target admitted at a
@@ -1793,25 +1821,26 @@ def test_skip_complete_sets_aside_a_directory_without_run_json(tmp_path, capsys)
 
 
 @needs_flowgentic
-def test_deadline_outcome(tmp_path):
+def test_deadline_outcome(tmp_path, cut_live):
     """``--deadline`` ends the run's open targets ``deadline``, and the run ends (exit 0, run.json
     ``ended``), valid. T0's dock job is in flight at the deadline (its docks held by a delay):
-    the job is a ``TaskFailed`` with ``reason="deadline"`` and no report; T1, never admitted,
-    makes no decision; each ``TargetEnded`` says the run's own deadline ended it. The replay
-    ends each target where the live run ended it, ``deadline`` (ruling R1), with that reason,
-    and the pair passes."""
+    the job is a ``TaskFailed`` (``cancelled``, ``reason="deadline"``) and no report; T1, never
+    admitted, makes no decision; each ``TargetEnded`` says the run's own deadline ended it. The
+    replay ends each target where the live run ended it, ``deadline`` (ruling R1), with that
+    reason, and the pair passes."""
     from impeccable.metrics import LIVE_ENDED, OWN_DEADLINE, load_run
     from impeccable.run import PASSING
     from impeccable.validate import validate_pair, validate_run
 
-    live = fixture_run(tmp_path / "live", targets=2, admit=1, delay=HELD, deadline=CUT_AT)
+    live = cut_live
     run = load_run(live)
     assert run.manifest["outcomes"] == {"T0": "deadline", "T1": "deadline"}
     assert run.manifest["ended"] is not None
     v = validate_run(live)
     assert v.outcome in PASSING, v.reasons
     sends = [e for e in events_named(run, "TaskFailed") if e["action"] == "send"]
-    assert [(e["logical_task_id"], e["reason"]) for e in sends] == [("T0/d1", "deadline")]
+    said = [(e["logical_task_id"], e["outcome"], e["reason"]) for e in sends]
+    assert said == [("T0/d1", "cancelled", "deadline")]
     assert "T0/d1/report" not in run.results
     assert [r["decision_id"] for r in run.decisions if r["tool"] == "send"] == ["T0/d1"]
     assert not [r for r in run.decisions if r["target"] == "T1"]
@@ -1825,6 +1854,16 @@ def test_deadline_outcome(tmp_path):
     assert {e["target"]: e["reason"] for e in target_ended(rep)} == {"T0": said, "T1": said}
     v = validate_pair(live, rep)
     assert v.outcome in PASSING, v.reasons
+
+
+@needs_flowgentic
+def test_a_cut_run_ends_with_run_ended(cut_live):
+    """The deadline cut T0's docks while they ran. The engine is shut down before ``RunEnded``,
+    so ``RunEnded`` is the trace's last event, and each cut dock's ``TaskFailed`` (spelled
+    ``cancelled``, as everything cancelled in the trace is) comes before it."""
+    from impeccable.metrics import load_run
+
+    assert_cut_ends_before_run_ended(load_run(cut_live))
 
 
 @needs_flowgentic
@@ -1881,6 +1920,7 @@ def test_a_replay_cut_by_its_own_deadline_is_incomplete(tmp_path, capsys):
     live = fixture_run(tmp_path / "live", targets=2, admit=1)
     rep = replay_run(tmp_path / "rep", live, delay=HELD, deadline=CUT_AT)
     assert load_run(rep).manifest["outcomes"] == {"T0": "deadline", "T1": "deadline"}
+    assert_cut_ends_before_run_ended(load_run(rep))
     assert {e["reason"] for e in target_ended(rep)} == {OWN_DEADLINE}
     assert validate_run(rep).outcome in PASSING
     v = validate_pair(live, rep)

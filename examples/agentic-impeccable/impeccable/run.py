@@ -17,8 +17,9 @@ The driver runs, in order: one warm-up task per task tool (agent ``warmup``: com
 and applied nowhere) and one warm-up call per fleet (a live one that stays invalid is logged and
 the run goes on); ``RunStarted``; the targets, at most ``cfg.admit`` at once, in target order:
 ``TargetStarted``, the coordinator agent (none when the target allows nothing: it ends
-``budget_exhausted`` without a model call), ``TargetEnded`` with the target's outcome;
-``RunEnded``. Then, after the engine is shut down and the telemetry stopped, it marks
+``budget_exhausted`` without a model call), ``TargetEnded`` with the target's outcome. Then it
+shuts the engine down, which ends any task still running (a deadline's cut), so the task's
+``TaskFailed`` comes before ``RunEnded``, the run's last event; stops the telemetry, marks
 ``run.json`` ended and verifies the run: MiniApp's check ``validator`` is ``validate_run``, which
 passes at ``valid`` or ``valid, metric unavailable``.
 
@@ -330,7 +331,6 @@ async def _run(
                     ctx.emit("RunStarted")
                     await _drive(ctx, agents, deadline_at)
                 finally:
-                    ctx.emit("RunEnded")
                     for fleet in fleets.values():
                         for transport in fleet.transports:
                             await transport.aclose()
@@ -339,13 +339,16 @@ async def _run(
         log.exception("the run failed")
     finally:
         try:
-            await flow.shutdown()
+            await flow.shutdown()  # it ends the tasks a deadline cut: their TaskFailed come first
         finally:
-            await telemetry.stop()
-            ctx.drain_replies()
-            outcomes = {tid: state.outcome for tid, state in ctx.targets.items()}
-            mark_ended(run_dir / "run.json", outcomes, time.time())
-            app.verify()
+            try:
+                ctx.emit("RunEnded")  # the run's last event
+            finally:
+                await telemetry.stop()
+                ctx.drain_replies()
+                outcomes = {tid: state.outcome for tid, state in ctx.targets.items()}
+                mark_ended(run_dir / "run.json", outcomes, time.time())
+                app.verify()
     report = app.report
     said = verdicts[-1].outcome if verdicts else "not run"
     print(
@@ -431,8 +434,8 @@ async def _cut(ctx: RunContext, agents) -> None:
     is a ``TaskFailed`` with ``reason="deadline"``, and has no report), a waiting one is
     withdrawn. The driver then waits, up to ``CUT_WAIT_S``, until every job's ``send`` has
     ended, so the trace has it. Tasks already running are not waited for: the engine's
-    shutdown ends them (``TaskFailed``, ``reason="deadline"``), and with the concurrent runtime
-    it waits for their threads."""
+    shutdown ends them (``TaskFailed``, ``reason="deadline"``), before ``RunEnded``, and with
+    the concurrent runtime it waits for their threads."""
     open_ = [tid for tid, state in ctx.targets.items() if state.outcome is None]
     log.warning("the run's deadline passed: %s end deadline", ", ".join(open_) or "no target")
     for tid in open_:
