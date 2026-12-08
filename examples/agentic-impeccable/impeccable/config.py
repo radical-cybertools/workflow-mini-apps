@@ -12,6 +12,8 @@ import yaml
 
 from . import canon, rng
 
+PATH_STARTS = ("/", "~", ".")  # how a filesystem path starts: refused as a model
+
 
 @dataclass(frozen=True)
 class Config:
@@ -113,7 +115,10 @@ def _coerce(name: str, value, want: type):
 
 
 def load(path) -> Config:
-    """Read a config file; refuse unknown keys, missing keys and a kernel without calibration."""
+    """Read a config file; refuse unknown keys, missing keys, a kernel without calibration and
+    a ``model`` given as a filesystem path (``PATH_STARTS``): it names the model the servers
+    serve, both levels' (an id such as ``Qwen/Qwen3-8B``), so that no path reaches config.yaml,
+    run.json or a ``ModelCall``."""
     data = yaml.safe_load(Path(path).read_text())
     if not isinstance(data, dict):
         raise ValueError(f"{path}: not a mapping")
@@ -128,6 +133,11 @@ def load(path) -> Config:
     cfg = Config(**{k: _coerce(k, data[k], hints[k]) for k in fields})
     if cfg.kernel != "none" and cfg.kernel_s_per_rep <= 0:
         raise ValueError(f"{path}: kernel_s_per_rep must be > 0 when a kernel is set")
+    if cfg.model.startswith(PATH_STARTS):
+        raise ValueError(
+            f"{path}: model: {cfg.model!r} is a filesystem path; give the id the servers serve "
+            "the model as (such as Qwen/Qwen3-8B)"
+        )
     return cfg
 
 

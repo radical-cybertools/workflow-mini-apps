@@ -101,7 +101,9 @@ machine (`impeccable.workers.kernel_once`) and put it in your config. With `kern
 
 **The config** (YAML, `config_version: 2`) holds every value above, the planner's model and
 decoding, and the fixture's thresholds. Every key is required, and an unknown key is refused.
-Its hash is in `run.json`.
+`model` is the id the servers serve the model as, such as `Qwen/Qwen3-8B`; a filesystem path
+(starting with `/`, `~` or `.`) is refused, so none is recorded. The config's hash is in
+`run.json`.
 
 **A target's outcome** is one of `stopped_lead`, `budget_exhausted`, `planner_invalid_output`,
 `planner_service_failed`, `executor_failed`, `worker_failed`, `replay_mismatch` and `deadline`;

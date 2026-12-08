@@ -175,6 +175,22 @@ def test_load_refuses_kernel_without_calibration(tmp_path):
         load(_write(tmp_path, kernel="matMulSimple2D", kernel_s_per_rep=-1.0))
 
 
+@pytest.mark.parametrize(
+    "model", ["/models/Qwen3-8B", "~/models/Qwen3-8B", "./Qwen3-8B", "../models/Qwen3-8B"]
+)
+def test_load_refuses_a_model_given_as_a_path(tmp_path, model):
+    """``model`` names a served model: a filesystem path is refused, so that none reaches
+    config.yaml, run.json or a ModelCall."""
+    with pytest.raises(ValueError, match=r"model: .* is a filesystem path"):
+        load(_write(tmp_path, model=model))
+
+
+@pytest.mark.parametrize("model", ["Qwen/Qwen3-8B", "qwen/qwen3-8b", "Qwen3-8B"])
+def test_load_takes_a_served_models_id(tmp_path, model):
+    """Ids as Hugging Face and OpenRouter give them, an organization and a name, stay valid."""
+    assert load(_write(tmp_path, model=model)).model == model
+
+
 CONFIGS = sorted((EXAMPLE / "configs").glob("*.yaml"))
 
 
