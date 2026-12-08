@@ -15,6 +15,9 @@ the sorted allowed actions and the budget left. ``last``, the last action's resu
 refusals, and an executor's reference data (its ``compound_info`` results) are shown but stay
 out of the hash. The same state gives the same text and hash.
 
+Two more texts reach the model: the re-ask after an invalid reply (``reask``), and a warm-up
+call's observation (``warmup_observation``), whose marker names the reserved agent ``WARMUP``.
+
 A prompt or a template that changes bumps ``PROMPT_VERSION``."""
 
 import ast
@@ -61,6 +64,16 @@ the calls of a reply run in parallel, and their results come in the next observa
 compound_info(compound) returns reference data on a compound and costs no budget. When no \
 compound needs another call, call report(compounds) with every compound of the job, alone in \
 its reply. A refused call comes back with the reason."""
+
+REASK = (
+    "Your reply was not accepted: {reason}. Answer again with {what}, as the observation allows."
+)
+_WHAT = {"coordinator": "exactly one tool call", "executor": "tool calls only"}
+
+# The reserved agent of a warm-up call (no target, no job), and the call each level answers it
+# with: the fixture and replay answer with it and change nothing; a live model is asked for it.
+WARMUP = "warmup"
+WARMUP_CALLS = {"coordinator": ("screen", {}), "executor": ("report", {"compounds": []})}
 
 _MARKER = re.compile(
     r"\[\[impeccable agent=(?P<agent>\S+) evidence=(?P<evidence>\S*) obs=(?P<obs>\S+)\]\]"
@@ -352,6 +365,35 @@ def executor_observation(
     marker, ids, obs = _marker(job.job_id, job.evidence, allowed, tgt.budget_left)
     lines += [f"Latest evidence: {', '.join(ids) or 'none'}.", marker]
     return "\n".join(lines), ids, obs
+
+
+# ---- the re-ask and the warm-up
+
+
+def _level(level: str) -> str:
+    if level not in LEVELS:
+        raise ValueError(f"unknown level {level!r}; use one of {list(LEVELS)}")
+    return level
+
+
+def reask(level: str, reason: str) -> str:
+    """The user message that asks a level's model again after an invalid reply: why it was not
+    accepted, and what to answer with."""
+    return REASK.format(reason=reason, what=_WHAT[_level(level)])
+
+
+def warmup_observation(level: str) -> str:
+    """A warm-up call's observation for ``level``: no target or job, the one call to answer
+    with (``WARMUP_CALLS[level]``), then the marker of the reserved agent ``WARMUP``, with no
+    evidence."""
+    tool, args = WARMUP_CALLS[_level(level)]
+    call = f"{tool}({', '.join(f'{k}={json.dumps(v)}' for k, v in args.items())})"
+    marker = _marker(WARMUP, [], [tool], 0.0)[0]
+    text = (
+        "Warm-up call: there is no target or job yet, and nothing will run. "
+        f"Answer with exactly one tool call: {call}."
+    )
+    return f"{text}\n{marker}"
 
 
 # ---- trim and the job registry

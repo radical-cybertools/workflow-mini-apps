@@ -249,6 +249,40 @@ def test_system_prompts_are_versioned():
     assert "report(" in SYSTEM_EXECUTOR
 
 
+def test_reask_gives_the_reason_and_what_to_answer():
+    """The re-ask after an invalid reply is model-facing text, so it lives here, under
+    ``PROMPT_VERSION``."""
+    from impeccable.prompts import reask
+
+    text = reask("coordinator", "no tool call")
+    assert text.startswith("Your reply was not accepted: no tool call.")
+    assert "exactly one tool call" in text
+    assert "tool calls only" in reask("executor", "unknown tool dance")
+    with pytest.raises(ValueError):
+        reask("planner", "no tool call")
+
+
+def test_warmup_observation_carries_the_reserved_marker():
+    """A warm-up call's observation: the call to answer with, and the marker of the reserved
+    agent ``warmup`` with no evidence."""
+    from impeccable.prompts import WARMUP, WARMUP_CALLS, warmup_observation
+
+    assert WARMUP == "warmup"
+    assert WARMUP_CALLS == {
+        "coordinator": ("screen", {}),
+        "executor": ("report", {"compounds": []}),
+    }
+    coordinator, executor = warmup_observation("coordinator"), warmup_observation("executor")
+    assert "screen()" in coordinator and "report(compounds=[])" in executor
+    for text in (coordinator, executor):
+        marker = parse_marker(text)
+        assert marker["agent"] == WARMUP and marker["evidence"] == []
+        assert text.splitlines()[-1].startswith("[[impeccable agent=warmup evidence= obs=")
+    assert parse_marker(coordinator)["obs"] != parse_marker(executor)["obs"]
+    with pytest.raises(ValueError):
+        warmup_observation("planner")
+
+
 # ---- trim
 
 

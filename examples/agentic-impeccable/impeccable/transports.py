@@ -30,7 +30,16 @@ the listener, with the call's ``wait_s`` for admission (the fleet admits a call 
 its first attempt, so a rejected attempt's ``wait_s`` is 0) and its own ``service_s``. Tokens
 are the attempt's ``usage``; ``cached_tokens`` its ``prompt_tokens_details.cached_tokens``, None
 when the server did not say. ``model`` is the reply's; ``provider`` OpenRouter's
-``raw["provider"]`` when there, else the fleet's (``local``, ``openrouter``, or empty).
+``raw["provider"]`` when there, else the fleet's (``local``, ``openrouter``, or empty). The
+listener also keeps each attempt's raw reply (content, tool calls with their arguments, usage as
+the provider gave it, with its ``cost`` when it gave one) for the run's ``model/replies.jsonl``
+(``FleetListener.drain_replies``).
+
+**Warm-up.** A request whose latest observation is ``warmup_observation(level)`` (the marker's
+agent is the reserved ``WARMUP``) is a warm-up call. The fixture and replay answer it with the
+level's fixed call (``WARMUP_CALLS``) without a lookup, a reply number or a record; a live
+transport sends it to the model as any call. It is validated as any call; the listener records
+its attempts as actor ``warmup`` with no target, and keeps no reply order for it.
 
 **Logical ordinals** (pre-flight F6). An executor's reply number ``r`` counts only replies that
 committed a call, and ``index`` only committed calls in the reply; a coordinator's decision ``j``
@@ -47,30 +56,33 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import httpx
 import jsonschema
 from flowgentic.fleet import CallRecord, Fleet, HTTPTransport, Recovery, Reply, ToolCall
 
-from . import chem
-from .prompts import LEVELS, parse_marker
-from .state import JobState, TargetState
+from .prompts import LEVELS, WARMUP, WARMUP_CALLS, parse_marker, reask
+from .state import JobState, TargetState, _fits
 
 log = logging.getLogger(__name__)
 
 OPENROUTER = "https://openrouter.ai/api/v1"
-REASK = (
-    "Your reply was not accepted: {reason}. Answer again with {what}, as the observation allows."
-)
-_WHAT = {"coordinator": "exactly one tool call", "executor": "tool calls only"}
 _NOTES = 1024  # accepted replies waiting for the fleet's listener, at most
+# The key of ``Reply.raw`` in which a transport says why it answered without a tool call (the
+# fixture's "no rule applies"); the validating transport gives it as the rejection's reason.
+_NO_CALL = "impeccable_no_call"
 
 
 class InvalidOutput(Exception):
     """No valid reply in ``max_attempts``: the agent fails, its target ends
-    ``planner_invalid_output``. ``reasons``: one per attempt."""
+    ``planner_invalid_output``. ``reasons``: one per attempt.
+
+    The count is per sending of the call: when a later attempt meets a transient server error,
+    the fleet's ``Recovery`` sends the whole call again and the count starts again at 1, so a
+    decision can see more than ``max_attempts`` invalid replies. That takes an outage in the
+    middle of a re-ask, and ``outage_s`` bounds how long the resends go on."""
 
     def __init__(self, level: str, agent: str, reasons: list[str]):
         said = " | ".join(reasons)
@@ -107,12 +119,21 @@ def _marker_or_none(messages: Sequence[Any]) -> dict | None:
         return None
 
 
-def _reply(agent: str, n: int, calls: list[tuple[str, dict]], model: str, content="") -> Reply:
+def _reply(
+    agent: str, n: int, calls: list[tuple[str, dict]], model: str, content="", raw=None
+) -> Reply:
     tcs = tuple(
         ToolCall(f"call_{agent}_{n}_{i}", name, args) for i, (name, args) in enumerate(calls)
     )
     finish = "tool_calls" if tcs else "stop"
-    return Reply(content, tcs, finish_reason=finish, id=f"{model}_{agent}_{n}", model=model)
+    reply_id = f"{model}_{agent}_{n}"
+    return Reply(content, tcs, finish_reason=finish, id=reply_id, model=model, raw=raw)
+
+
+def _warmup_reply(level: str, model: str) -> Reply:
+    """The answer to a warm-up call: the level's fixed call, nothing looked up or counted."""
+    tool, args = WARMUP_CALLS[level]
+    return _reply(WARMUP, 0, [(tool, copy.deepcopy(args))], model)
 
 
 # ---- the fixture
@@ -133,8 +154,7 @@ def coordinator_rule(state: TargetState, cfg) -> tuple[str, dict] | None:
         "fg": [
             c
             for c in state.best("CG", len(state.cg))
-            if c not in state.fg
-            and chem.mean_se(state.cg[c], cfg.sigma_cg)[0] <= cfg.fx_fg_threshold
+            if c not in state.fg and state._estimate("CG", c) <= cfg.fx_fg_threshold
         ][: cfg.send_fg],
         "cg": [
             c
@@ -155,39 +175,59 @@ def coordinator_rule(state: TargetState, cfg) -> tuple[str, dict] | None:
 
 def executor_rule(job: JobState, cfg) -> list[tuple[str, dict]]:
     """The fixture executor's calls, one per compound that needs one and is allowed one, in the
-    job's order; else ``report`` with every compound. It reads what the executor's observation
-    shows (``JobState.report`` over this job's sets, the pose shifts of ``JobState.raw`` after the
-    target's): a first dock at exhaustiveness 1, a re-dock at 4 when the S1 estimate is within
-    ``fx_redock_halfwidth`` of ``fx_redock_center``; S3-CG while its SE is above
-    ``cg_refine_se``; S2 while the last pose shift is above ``pose_refine`` (or there is none),
-    then S3-FG while its SE is above ``fg_refine_se``."""
+    job's order, as far as the target's budget left covers them; else ``report`` with every
+    compound. It reads what the executor's observation shows (``JobState.report`` over this
+    job's sets, the pose shifts of ``JobState.raw`` after the target's): a first dock at
+    exhaustiveness 1, a re-dock at 4 when the S1 estimate is within ``fx_redock_halfwidth`` of
+    ``fx_redock_center``; S3-CG while its SE is above ``cg_refine_se``; S2 while the last pose
+    shift is above ``pose_refine`` (or there is none), then S3-FG while its SE is above
+    ``fg_refine_se``.
+
+    Admission charges a reply's calls in order, so the rule keeps a running cost: a call that
+    the budget left after the earlier ones does not cover stays out (a later, cheaper one may
+    still go), and admission takes every call of the reply."""
     report, out = job.report(), []
+    left = job.target.budget_left
     for cid in job.compounds:
-        allowed = dict(job.allowed_calls(cid))
-        entry = report.get(cid)
-        if job.stage == "dock":
-            borderline = entry is not None and (
-                abs(entry["estimate"] - cfg.fx_redock_center) < cfg.fx_redock_halfwidth
-            )
-            if "dock" in allowed and (entry is None or borderline):
-                out.append(("dock", {"compound": cid, **allowed["dock"]}))
-        elif job.stage == "cg":
-            if "esmacs_cg" in allowed and (entry is None or entry["se"] > cfg.cg_refine_se):
-                out.append(("esmacs_cg", {"compound": cid}))
-        else:
-            shifts = job.target.rounds.get(cid, []) + job.raw(cid)["rounds"]
-            if "ddmd_round" in allowed and (not shifts or shifts[-1] > cfg.pose_refine):
-                out.append(("ddmd_round", {"compound": cid}))
-            elif "esmacs_fg" in allowed and (entry is None or entry["se"] > cfg.fg_refine_se):
-                out.append(("esmacs_fg", {"compound": cid}))
+        call = _executor_call(job, cid, report.get(cid), cfg)
+        if call is None:
+            continue
+        tool, args = call
+        cost = job._cost(tool, **{k: v for k, v in args.items() if k != "compound"})
+        if _fits(cost, left):
+            out.append(call)
+            left -= cost
     return out or [("report", {"compounds": list(job.compounds)})]
+
+
+def _executor_call(job: JobState, cid: str, entry: dict | None, cfg) -> tuple[str, dict] | None:
+    """The call the fixture's rule gives ``cid`` (``entry``: its line of the job's report), if
+    the job allows one."""
+    allowed = dict(job.allowed_calls(cid))
+    if job.stage == "dock":
+        borderline = entry is not None and (
+            abs(entry["estimate"] - cfg.fx_redock_center) < cfg.fx_redock_halfwidth
+        )
+        if "dock" in allowed and (entry is None or borderline):
+            return "dock", {"compound": cid, **allowed["dock"]}
+    elif job.stage == "cg":
+        if "esmacs_cg" in allowed and (entry is None or entry["se"] > cfg.cg_refine_se):
+            return "esmacs_cg", {"compound": cid}
+    else:
+        shifts = job.target.rounds.get(cid, []) + job.raw(cid)["rounds"]
+        if "ddmd_round" in allowed and (not shifts or shifts[-1] > cfg.pose_refine):
+            return "ddmd_round", {"compound": cid}
+        if "esmacs_fg" in allowed and (entry is None or entry["se"] > cfg.fg_refine_se):
+            return "esmacs_fg", {"compound": cid}
+    return None
 
 
 class FixtureTransport:
     """The fixture planner of one level: the rule's tool calls for the agent of the latest
-    observation, whose state ``lookup(agent)`` gives, after ``latency_s``. A coordinator state
-    the rule has no action for gets a reply without a tool call, which the validating transport
-    refuses: no fallback action."""
+    observation, whose state ``lookup(agent)`` gives, after ``latency_s``. A warm-up call gets
+    the level's fixed call. A coordinator state the rule has no action for gets a reply without
+    a tool call, which the validating transport refuses with the fixture's reason ("fixture: no
+    rule applies: ..."): no fallback action."""
 
     model = "fixture"
 
@@ -201,16 +241,29 @@ class FixtureTransport:
         agent = latest_marker(messages)["agent"]
         if self.latency_s > 0:
             await asyncio.sleep(self.latency_s)
+        if agent == WARMUP:
+            return _warmup_reply(self.level, self.model)
         state = self.lookup(agent)
+        if self.level == "executor":
+            calls = executor_rule(state, self.cfg)
+        else:
+            action = coordinator_rule(state, self.cfg)
+            if action is None:  # a reply without a call: it takes no reply number
+                said = f"fixture: no rule applies: {_no_rule(agent, state)}"
+                return _reply(agent, -1, [], self.model, content=said, raw={_NO_CALL: said})
+            calls = [action]
         n = self._next.get(agent, 0 if self.level == "coordinator" else 1)
         self._next[agent] = n + 1
-        if self.level == "executor":
-            return _reply(agent, n, executor_rule(state, self.cfg), self.model)
-        action = coordinator_rule(state, self.cfg)
-        if action is None:
-            said = f"fixture: no rule applies to {agent} (allowed: {sorted(state.allowed())})"
-            return _reply(agent, n, [], self.model, content=said)
-        return _reply(agent, n, [action], self.model)
+        return _reply(agent, n, calls, self.model)
+
+
+def _no_rule(agent: str, state: TargetState) -> str:
+    """Why ``coordinator_rule`` has no action for the target's state."""
+    allowed = state.allowed()
+    stages = state.send_stages() if "send" in allowed else []
+    to = f" (to {', '.join(stages)})" if stages else ""
+    said = ", ".join(sorted(allowed)) or "nothing"
+    return f"{agent} allows {said}{to}, and no compound passes the fixture's thresholds"
 
 
 # ---- replay
@@ -222,7 +275,8 @@ class ReplayTransport:
     next committing reply, with only its committed calls in index order. Before it returns one,
     the observation's evidence ids and ``obs`` hash must equal the record's ``evidence_ids`` and
     ``obs_hash`` (the hash covers the evidence payloads); else, or with no reply left, it raises
-    ``ReplayMismatch`` and consumes nothing."""
+    ``ReplayMismatch`` and consumes nothing. A warm-up call gets the level's fixed call and
+    reads no record."""
 
     model = "replay"
 
@@ -245,6 +299,8 @@ class ReplayTransport:
     async def complete(self, messages: Sequence[Any], tools=None, **kwargs) -> Reply:
         marker = latest_marker(messages)
         agent = marker["agent"]
+        if agent == WARMUP:
+            return _warmup_reply(self.level, self.model)
         left = self._left.get(agent)
         if not left:
             raise ReplayMismatch(
@@ -298,10 +354,12 @@ class _Note:
 
 class FleetListener:
     """A level's model calls: ``ModelCall`` and ``DecisionRejected`` events through ``emit``
-    (``Emitter.emit``), and each agent's latest accepted reply (``reply_of``). ``actor`` names
-    the mode (``fixture``, ``live``, ``replay``); a call's ``meta={"actor": ...}`` (through
-    ``Fleet.ainvoke``) overrides it, as for a warm-up call. It never raises: a failure is logged
-    and counted in ``errors``, since a raising fleet listener fails the call."""
+    (``Emitter.emit``), each attempt's raw reply (``drain_replies``), and each agent's latest
+    accepted reply (``reply_of``). ``actor`` names the mode (``fixture``, ``live``,
+    ``replay``); a warm-up call's attempts are actor ``warmup``, and a call's
+    ``meta={"actor": ...}`` (through ``Fleet.ainvoke``) names the accepted attempt's actor. It
+    never raises: a failure is logged and counted in ``errors``, since a raising fleet listener
+    fails the call."""
 
     def __init__(self, level: str, emit: Callable[..., Any], *, actor: str, provider: str = ""):
         self.level, self.emit, self.actor, self.provider = level, emit, actor, provider
@@ -309,6 +367,19 @@ class FleetListener:
         self._notes: dict[int, tuple[Reply, _Note]] = {}  # by id(reply), until the fleet's call
         self._latest: dict[str, ReplyCalls] = {}
         self._seq: dict[str, int] = {}
+        self._replies: list[dict] = []
+
+    def drain_replies(self) -> list[dict]:
+        """The raw replies kept since the last drain, in the order they arrived, for the run's
+        ``model/replies.jsonl``; the listener lets them go. One per attempt: who and the
+        attempt (``target``, ``level``, ``agent``, ``evidence_ids``, ``actor``, ``attempt``,
+        ``accepted``, ``reason`` when rejected, ``wait_s``, ``service_s``), then the reply
+        (``id``, ``model``, ``provider``, ``finish_reason``, ``content``, ``reasoning``,
+        ``tool_calls`` with their ``args``, ``invalid_tool_calls`` with their raw
+        ``arguments``, ``usage`` as the provider gave it, else Flowgentic's ``Usage``, and its
+        ``cost`` when the provider gave one, else None)."""
+        out, self._replies = self._replies, []
+        return out
 
     def reply_of(self, agent_id: str, call_id: str) -> tuple[ReplyCalls, int] | None:
         """The agent's latest accepted reply and the place of ``call_id`` in it, or None."""
@@ -332,26 +403,68 @@ class FleetListener:
         agent = (marker or {}).get("agent", "")
         evidence = list((marker or {}).get("evidence", []))
         return {
-            "target": agent.split("/")[0],
+            "target": "" if agent == WARMUP else agent.split("/")[0],
             "level": self.level,
             "agent": agent,
             "evidence_ids": evidence,
         }
 
-    def _model_call(self, reply: Reply, marker, actor: str, **fields) -> None:
+    def _actor(self, marker: dict | None, meta: Any = None) -> str:
+        if (marker or {}).get("agent") == WARMUP:
+            return "warmup"
+        if isinstance(meta, dict) and isinstance(meta.get("actor"), str):
+            return meta["actor"]
+        return self.actor
+
+    def _provider(self, reply: Reply) -> str:
         raw = reply.raw if isinstance(reply.raw, dict) else {}
-        provider = raw.get("provider") if isinstance(raw.get("provider"), str) else self.provider
+        return raw["provider"] if isinstance(raw.get("provider"), str) else self.provider
+
+    def _model_call(self, reply: Reply, marker, actor: str, **fields) -> None:
         usage = reply.usage
         self.emit(
             "ModelCall",
             **self._who(marker),
             actor=actor,
             model=reply.model or "",
-            provider=provider,
+            provider=self._provider(reply),
             prompt_tokens=usage.prompt_tokens if usage else 0,
             completion_tokens=usage.completion_tokens if usage else 0,
             cached_tokens=usage.cached_tokens if usage else None,
             **fields,
+        )
+
+    def _keep(self, reply: Reply, marker, actor: str, *, accepted: bool, reason, **fields) -> None:
+        raw = reply.raw if isinstance(reply.raw, dict) else {}
+        usage = raw.get("usage")
+        if isinstance(usage, dict):
+            usage = copy.deepcopy(usage)
+        else:
+            usage = asdict(reply.usage) if reply.usage is not None else None
+        self._replies.append(
+            {
+                **self._who(marker),
+                "actor": actor,
+                **fields,
+                "accepted": accepted,
+                "reason": reason,
+                "id": reply.id,
+                "model": reply.model or "",
+                "provider": self._provider(reply),
+                "finish_reason": reply.finish_reason,
+                "content": reply.content,
+                "reasoning": reply.reasoning,
+                "tool_calls": [
+                    {"id": c.id, "name": c.name, "args": copy.deepcopy(c.args)}
+                    for c in reply.tool_calls
+                ],
+                "invalid_tool_calls": [
+                    {"id": c.id, "name": c.name, "arguments": c.arguments, "error": c.error}
+                    for c in reply.invalid_tool_calls
+                ],
+                "usage": usage,
+                "cost": usage.get("cost") if isinstance(usage, dict) else None,
+            }
         )
 
     # the validating transport's side
@@ -363,27 +476,32 @@ class FleetListener:
         self._notes[id(reply)] = (reply, _Note(attempt, service_s, marker))
 
     def rejected(self, reply: Reply, *, attempt: int, service_s: float, marker, reason: str):
-        """A rejected attempt: its ``ModelCall`` and ``DecisionRejected``, now."""
+        """A rejected attempt: its ``ModelCall`` and ``DecisionRejected``, now, and its raw
+        reply."""
+        actor = self._actor(marker)
         fields = {"attempt": attempt, "wait_s": 0.0, "service_s": float(service_s)}
-        self._guard(self._model_call, reply, marker, self.actor, **fields)
+        self._guard(self._model_call, reply, marker, actor, **fields)
+        self._guard(self._keep, reply, marker, actor, accepted=False, reason=reason, **fields)
         names = ",".join(c.name for c in (*reply.tool_calls, *reply.invalid_tool_calls))
         who = self._who(marker)
         reason = f"invalid reply: {reason}"
-        rejected = {"actor": self.actor, "attempt": attempt, "action": names, "reason": reason}
+        rejected = {"actor": actor, "attempt": attempt, "action": names, "reason": reason}
         self._guard(self.emit, "DecisionRejected", **who, **rejected)
 
     # the fleet's side
 
     def __call__(self, record: CallRecord, reply: Reply) -> None:
         _, note = self._notes.pop(id(reply), (None, _Note(1, record.service_s, None)))
-        self._guard(self._order, record, reply, note)
-        actor = self.actor
-        if isinstance(record.meta, dict) and isinstance(record.meta.get("actor"), str):
-            actor = record.meta["actor"]
-        fields = {"attempt": note.attempt, "wait_s": float(record.wait_s)}
-        self._guard(
-            self._model_call, reply, note.marker, actor, service_s=float(note.service_s), **fields
-        )
+        if (note.marker or {}).get("agent") != WARMUP:  # a warm-up commits nothing
+            self._guard(self._order, record, reply, note)
+        actor = self._actor(note.marker, record.meta)
+        fields = {
+            "attempt": note.attempt,
+            "wait_s": float(record.wait_s),
+            "service_s": float(note.service_s),
+        }
+        self._guard(self._model_call, reply, note.marker, actor, **fields)
+        self._guard(self._keep, reply, note.marker, actor, accepted=True, reason=None, **fields)
 
     def _order(self, record: CallRecord, reply: Reply, note: _Note) -> None:
         marker = note.marker or {}
@@ -453,15 +571,15 @@ class ValidatingTransport:
             self.listener.rejected(
                 reply, attempt=attempt, service_s=service_s, marker=marker, reason=reason
             )
-            reask = REASK.format(reason=reason, what=_WHAT[self.level])
-            sent = [*messages, {"role": "user", "content": reask}]
+            sent = [*messages, {"role": "user", "content": reask(self.level, reason)}]
         raise InvalidOutput(self.level, (marker or {}).get("agent", ""), reasons)
 
     def check(self, reply: Reply, tools) -> str | None:
         """Why ``reply`` is not valid for ``tools`` (the OpenAI tool schemas sent), or None."""
         n = len(reply.tool_calls) + len(reply.invalid_tool_calls)
         if n == 0:
-            return "no tool call"
+            why = reply.raw.get(_NO_CALL) if isinstance(reply.raw, dict) else None
+            return why if isinstance(why, str) else "no tool call"
         out = []
         if self.level == "coordinator" and n > 1:
             out.append(f"{n} tool calls; the coordinator answers with exactly one tool call")
@@ -575,7 +693,12 @@ def openrouter_fleet(
     model: str, key: str, provider: list[str], cfg, emit, *, base_url: str = OPENROUTER
 ) -> PlannerFleet:
     """The coordinator on OpenRouter: ``provider`` pinned in order, fallbacks off, the same
-    decoding as ``live_fleet``."""
+    decoding as ``live_fleet``.
+
+    OpenRouter's ``GET /models`` answers 200 whether or not the pinned provider serves, so the
+    probe always says it serves: after a transient error ``Recovery`` amounts to sending the
+    call again every ``poll_s`` (Flowgentic's default, 5 s) until ``cfg.outage_s`` has
+    passed."""
     pinned = {"order": list(provider), "allow_fallbacks": False}
     transport = HTTPTransport(
         model,
