@@ -61,6 +61,8 @@ CHILDLESS = ("stop", "report")
 OWN_DEADLINE = "the run's own deadline passed"
 LIVE_ENDED = "replay: live ended here ({})"
 DOMAINS = "clock domains differ"
+# Why an ``opening`` decision has no EDec1, in the analysis (not a missing input)
+OPENING = "opening decision: no evidence before it"
 EC4_CLOCK = "wall"  # EC4 is a wall-clock interval (driver's admission to the worker's start)
 UNITS = {
     "EDec1": "s",
@@ -323,13 +325,21 @@ def opens(rec: dict) -> bool:
     return bool((c and int(c["j"]) == 0) or (e and int(e["r"]) == 1))
 
 
+def opening(rec: dict) -> bool:
+    """A decision that ``opens`` a target or job and cites no evidence: it has no EDec1, as it
+    has no evidence to wait for. That is no missing input, so ``decision_rows`` gives it no
+    reason and the validator does not count it; the analysis counts it as unavailable, with
+    the reason ``OPENING`` (``measures.decisions``)."""
+    return opens(rec) and not rec.get("evidence_ids")
+
+
 def _edec1(ix: Index, rec: dict, commit: dict | None, why: list[str]):
     """Commit minus the latest ``EvidenceUsable`` among the decision's evidence ids. None with
-    no reason for a decision that ``opens`` a target or job; any other decision citing no
-    evidence is None with the reason "no evidence ids"."""
+    no reason for an ``opening`` decision; any other decision citing no evidence is None with
+    the reason "no evidence ids"."""
     ids = rec.get("evidence_ids") or []
     if not ids:
-        if not opens(rec):
+        if not opening(rec):
             why.append("no evidence ids")
         return None
     usable = [ix.first(ix.usable, e) for e in ids]

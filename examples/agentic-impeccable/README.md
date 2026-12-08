@@ -292,7 +292,7 @@ apply:
 | ID | Here | Unit |
 |---|---|---|
 | ED6 | Delivery: `ResultReady` to `EvidenceUsable` (a task's result to its agent; a report to the coordinator) | s |
-| EDec1 | Decision: the last required `EvidenceUsable` to `DecisionCommitted`. An executor's wait for its reply's slowest task is apart, as the barrier wait | s |
+| EDec1 | Decision: the last required `EvidenceUsable` to `DecisionCommitted`. An executor's wait for its reply's slowest task is apart, as the barrier wait. An opening decision (a target's first, an executor's first reply) has no evidence to wait for: it counts as unavailable and is left out of the distribution | s |
 | EDec2 | Realization: `DecisionCommitted` to `WorkerStarted` (a task) or `ExecutorStarted` (a `send`). A `send` to its job's first task is apart | s |
 | EC4 | Ready-task wait: the run's admission of a task to its `WorkerStarted`, wall clock, for a worker on the run's node | s |
 | EW1 | Elapsed time: the first task's start to the last task's end. `EW1_run`, `RunStarted` to the last `TargetEnded`, is beside it | s |

@@ -603,6 +603,8 @@ def test_cross_domain_interval_unavailable():
 
 
 def test_first_decision_has_no_edec1_and_no_reason():
+    """An opening decision has no EDec1, which is no missing input: the validator's rows give
+    no reason, so the run stays ``valid``; the analysis counts it (``measures.decisions``)."""
     rows = decision_rows(trace())
     for did in ("T0/d0", "T0/d1/r1.0"):
         row = by_id(rows, did)

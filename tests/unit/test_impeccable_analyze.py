@@ -404,8 +404,9 @@ def test_run_row_numbers():
     assert (row["branch_screen"], row["branch_send_dock"], row["branch_stop"]) == (1, 1, 1)
     assert (row["branch_dock"], row["branch_dock_again"], row["branch_report"]) == (2, 0, 1)
     assert row["outcome_stopped_lead"] == 1 and row["outcome_budget_exhausted"] == 0
-    # EDec1 applies to 3 decisions (d1, report, stop), all available; EC4 to the 3 tasks
-    assert row["coverage_edec1"] == 1.0 and row["coverage_ec4"] == 1.0
+    # EDec1: 3 of the 6 decisions (d1, report, stop), the 3 opening ones have none; EC4: the
+    # 3 tasks
+    assert row["coverage_edec1"] == 0.5 and row["coverage_ec4"] == 1.0
     assert row["coverage_edec2"] == 1.0 and row["coverage_ed6"] == 1.0
     assert row["er3_core_h"] is None and "no allocation" in row["unavailable"]
     assert row["planner_backend_coordinator"] == "fixture"
@@ -440,6 +441,31 @@ def test_metrics_by_level_action_and_setting():
     assert er3["n"] == 0 and er3["median"] is None and "no allocation" in er3["unavailable"]
     assert m("setting", "ER3_accel_h")["unit"] == "accelerator-hours"
     assert m("setting", "EW1")["n"] == 1
+
+
+def test_opening_decisions_count_as_edec1_unavailable():
+    """An opening decision (a target's first, T0/d0; one of a job's first reply, r1.0 and r1.1)
+    has no evidence to wait for. At both levels, EDec1's coverage counts it as unavailable,
+    with that reason in decisions.csv, and EDec1's distribution leaves it out; the report says
+    how many there are at each level."""
+    rows = analyze.decision_table([entry(hand_run())])
+    opening = {"coordinator": {"T0/d0"}, "executor": {"T0/d1/r1.0", "T0/d1/r1.1"}}
+    for level, ids in opening.items():
+        mine = [r for r in rows if r["level"] == level]
+        assert measures.coverage(mine)["EDec1"] == (3 - len(ids), 3), level
+        for r in mine:
+            said = measures.OPENING in r["unavailable"]
+            assert said == (r["decision_id"] in ids), r
+            if said:
+                assert r["edec1_s"] is None
+    metrics = analyze.metric_table([entry(hand_run())])
+    edec1 = one(metrics, scope="setting", metric="EDec1", level="executor", action="all")
+    assert (edec1["n"], edec1["median"]) == (1, pytest.approx(0.012))  # the report's alone
+    assert edec1["unavailable"] == "2 of 3 unavailable"
+    report = analyze.report([entry(hand_run())])
+    coverage = report.split("## Coverage")[1].split("\n## ")[0]
+    assert "`S1.live`: coordinator 1, executor 2" in coverage
+    assert measures.OPENING in coverage
 
 
 def test_summary_median_p95_and_range():
@@ -613,12 +639,12 @@ def test_model_call_coverage(tmp_path):
     assert row["model_calls_linked_by_time"] == 2
     report = analyze.report([entry(live_run(tmp_path / "again"))])
     coverage = report.split("## Coverage")[1].split("\n## ")[0]
-    assert "| `S1.or` | 3 of 3 | 4 of 4 | 4 of 4 | 3 of 3 | 5 of 6 |" in coverage
+    assert "| `S1.or` | 3 of 6 | 4 of 4 | 4 of 4 | 3 of 3 | 5 of 6 |" in coverage
     assert "2 of them by time alone" in coverage
     (fixture,) = analyze.run_table([entry(hand_run())])
     assert fixture["coverage_model_call"] is None and fixture["model_calls_linked_by_time"] == 0
     fixture_report = analyze.report([entry(hand_run())])
-    assert "| `S1.live` | 3 of 3 | 4 of 4 | 4 of 4 | 3 of 3 | – |" in fixture_report
+    assert "| `S1.live` | 3 of 6 | 4 of 4 | 4 of 4 | 3 of 3 | – |" in fixture_report
 
 
 def test_openrouter_tokens_and_cost_per_run(tmp_path):

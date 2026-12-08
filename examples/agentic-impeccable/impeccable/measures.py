@@ -5,9 +5,11 @@ trace they read is the contract in ``metrics.py``; ``analyze.py`` makes the tabl
 Per decision, at both levels (``metrics.decision_rows``, in seconds):
 
 - EDec1 (decision): the latest ``EvidenceUsable`` among the decision's evidence to its
-  ``DecisionCommitted``; none for a target's first decision or a job's first reply. For an
-  executor, that evidence is its previous reply's results; ``barrier_wait`` (that reply's last
-  result minus its first) is apart, one value per reply.
+  ``DecisionCommitted``. An opening decision (a target's first, or one of a job's first reply)
+  has no evidence to wait for: it counts as unavailable, with the reason ``OPENING``, and is
+  left out of EDec1's distribution. For an executor, that evidence is its previous reply's
+  results; ``barrier_wait`` (that reply's last result minus its first) is apart, one value per
+  reply.
 - EDec2 (realization): ``DecisionCommitted`` to the child's ``WorkerStarted`` (a task) or
   ``ExecutorStarted`` (a ``send``); ``EDec2_first_task``, a ``send``'s commitment to its job's
   first ``WorkerStarted``, apart; none for ``stop`` and ``report``.
@@ -61,6 +63,7 @@ from collections import Counter, defaultdict
 
 from .metrics import (
     EXEC_ID,
+    OPENING,
     TASK_ACTIONS,
     TASK_TOOLS,
     UNITS,
@@ -69,7 +72,7 @@ from .metrics import (
     child_id,
     decision_rows,
     evidence_id,
-    opens,
+    opening,
     run_metrics,
 )
 
@@ -128,9 +131,10 @@ def _later_reply(row: dict) -> bool:
     return bool(m) and int(m["r"]) >= 2 and int(m["i"]) == 0
 
 
-# (metric ID, the decision row's column, the decisions it applies to)
+# (metric ID, the decision row's column, the decisions it applies to); EDec1 to every one, an
+# opening decision counted as unavailable (OPENING)
 DECISION_METRICS = (
-    ("EDec1", "edec1_s", lambda r: not opens(r)),
+    ("EDec1", "edec1_s", lambda r: True),
     ("EDec2", "edec2_s", _task_or_send),
     ("EDec2_first_task", "edec2_first_task_s", lambda r: r["action"] == "send"),
     ("ED6", "ed6_s", _task_or_send),
@@ -270,6 +274,8 @@ def decisions(run: Run) -> list[dict]:
     rows = []
     for rec, row in zip(ix.records, decision_rows(run), strict=True):
         why = [row["unavailable"]] if row["unavailable"] else []
+        if opening(rec):
+            why.append(OPENING)
         level_backend = backend(run.manifest, rec["level"])
         commit = ix.first(ix.committed, rec["decision_id"])
         evidence = _latest_evidence(ix, rec, t0)
@@ -433,6 +439,13 @@ def coverage(rows: list[dict]) -> dict:
     live = [r for r in rows if str(r["planner_backend"]).startswith("live")]
     out["model_call"] = (sum(r["model_link"] is not None for r in live), len(live))
     return out
+
+
+def openings(rows: list[dict]) -> dict[str, int]:
+    """Per level, the ``decisions`` rows without EDec1 because they open a target or job: those
+    whose ``unavailable`` gives ``OPENING``."""
+    said = [r["level"] for r in rows if OPENING in r["unavailable"]]
+    return {lv: said.count(lv) for lv in LEVELS}
 
 
 def warmup(run: Run, ix: Index, why: dict) -> dict:

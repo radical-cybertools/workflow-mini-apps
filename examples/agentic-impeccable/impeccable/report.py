@@ -9,7 +9,18 @@ import math
 from collections import Counter
 from typing import TYPE_CHECKING
 
-from .measures import BRANCHES, COVERED, LEVELS, backend, coverage, summary, union_h, window
+from .measures import (
+    BRANCHES,
+    COVERED,
+    LEVELS,
+    backend,
+    coverage,
+    openings,
+    summary,
+    union_h,
+    window,
+)
+from .metrics import OPENING
 from .validate import PASSING
 
 if TYPE_CHECKING:
@@ -156,13 +167,15 @@ def _coverage_section(included: list["Entry"], runs: list[dict]) -> list[str]:
         "`unavailable` says why the rest do not):",
         "",
     ]
-    rows, timed = [], 0
+    rows, timed, opened = [], 0, []
     for setting, members in by_setting(included).items():
-        cov = coverage([r for e in members for r in e.rows])
+        mine = [r for e in members for r in e.rows]
+        cov = coverage(mine)
         have, of = cov["model_call"]
         model = f"{have} of {of}" if of else "–"
         rows.append([f"`{setting}`", *(f"{cov[m][0]} of {cov[m][1]}" for m in COVERED), model])
-        timed += sum(r["model_link"] == "time window" for e in members for r in e.rows)
+        timed += sum(r["model_link"] == "time window" for r in mine)
+        opened.append(f"`{setting}`: " + ", ".join(f"{lv} {n}" for lv, n in openings(mine).items()))
     lines += _table(["setting", *COVERED, "model call"], rows)
     lines += [
         "",
@@ -174,6 +187,11 @@ def _coverage_section(included: list["Entry"], runs: list[dict]) -> list[str]:
             if timed
             else "None by time alone."
         ),
+        "",
+        "An opening decision, a target's first or one of an executor's first reply, has no "
+        "EDec1: it has no evidence to wait for. Each is counted above as without it "
+        f"(decisions.csv's `unavailable`: \"{OPENING}\") and is left out of EDec1's "
+        f"distribution. Opening decisions by level: {'; '.join(opened) or 'none'}.",
     ]
     branches = Counter()
     for r in runs:
