@@ -217,6 +217,20 @@ def test_release_frees_a_failed_first_dock():
         j.release("dock", "c000001")
 
 
+def test_in_flight_counts_committed_calls_until_applied_or_released():
+    """What a task's input numbering reads: committed calls of a tool on a compound without a
+    result yet."""
+    j = cg_job(fresh_target(), ["c000001"])
+    assert j.in_flight("esmacs_cg", "c000001") == 0
+    j.commit("esmacs_cg", "c000001", {})
+    j.commit("esmacs_cg", "c000001", {})
+    assert j.in_flight("esmacs_cg", "c000001") == 2
+    j.apply("esmacs_cg", "c000001", {"estimate": -9.0})
+    j.release("esmacs_cg", "c000001")
+    assert j.in_flight("esmacs_cg", "c000001") == 0
+    assert j.in_flight("dock", "c000001") == 0
+
+
 def test_release_frees_a_cg_cap_slot():
     j = cg_job(fresh_target(), ["c000001"])
     for _ in range(SMALL.max_cg_sets):

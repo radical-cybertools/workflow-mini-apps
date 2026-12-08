@@ -1,10 +1,12 @@
 """The agentic-impeccable example (``examples/agentic-impeccable/``) with Flowgentic: the model
 transports of its three modes (fixture, live, replay), the validating transport around each, the
-fleets' listener and the fleet builders.
+fleets' listener and the fleet builders; then whole runs of the mini-app with the fixture planner
+(``miniapp_impeccable.py run``), checked by the validator.
 
 Flowgentic is installed separately, so this module imports nothing from it at the top: the tests
-that need it are marked ``needs_flowgentic`` and import ``impeccable.transports`` inside, and CI's
-plain job collects the module without Flowgentic.
+that need it are marked ``needs_flowgentic`` and import ``impeccable.transports``,
+``impeccable.run`` or ``miniapp_impeccable`` inside, and CI's plain job collects the module
+without Flowgentic.
 """
 
 import asyncio
@@ -39,7 +41,7 @@ def _installed(*modules: str) -> bool:
 
 
 needs_flowgentic = pytest.mark.skipif(
-    not _installed("flowgentic.fleet", "jsonschema"),
+    not _installed("flowgentic.fleet", "flowgentic.loop", "jsonschema", "radical.asyncflow"),
     reason="needs Flowgentic (installed separately)",
 )
 
@@ -1089,3 +1091,280 @@ def test_listener_keeps_the_providers_usage_and_cost():
     }
     assert record["cost"] == 0.00042
     assert "or-key" not in json.dumps(record)
+
+
+# ---- whole runs, with the fixture planner
+
+
+def load_and_validate(run_dir):
+    """The run's records and the validator's verdict on them."""
+    from impeccable.metrics import load_run
+    from impeccable.validate import validate_run
+
+    return load_run(run_dir), validate_run(run_dir)
+
+
+def events_named(run, name):
+    return [e for e in run.events if e["event_type"] == f"impeccable.{name}"]
+
+
+def fixture_fleet_with(wrap):
+    """A fleet maker for ``run_once``: the level's fixture transport, wrapped by ``wrap``."""
+
+    def make(level, ctx):
+        from impeccable.transports import FixtureTransport, PlannerFleet
+
+        inner = FixtureTransport(level, ctx.lookup, ctx.cfg)
+        return PlannerFleet(level, [wrap(inner, ctx)], ctx.cfg, ctx.emit, actor="fixture")
+
+    return make
+
+
+def run_with(tmp_path, *, targets, coordinator=None, executor=None, **changes):
+    """A fixture run of small.yaml with ``targets`` targets and the config ``changes``, through
+    ``run_once``, with these fleet makers; its exit code and directory."""
+    import dataclasses
+
+    from impeccable.run import run_once
+
+    cfg = dataclasses.replace(SMALL, targets=targets, **changes)
+    run_dir = tmp_path / "run"
+    code = run_once(cfg, "fixture", run_dir, coordinator=coordinator, executor=executor)
+    return code, run_dir
+
+
+class TextOnlyFor:
+    """Wraps a level's transport: the agent ``agent`` is answered with text and no tool call,
+    every other agent by the inner transport."""
+
+    model = "text-only"
+
+    def __init__(self, agent, inner=None):
+        self.agent, self.inner = agent, inner
+
+    def __call__(self, inner, ctx):
+        return TextOnlyFor(self.agent, inner)
+
+    async def complete(self, messages, tools=None, **kwargs):
+        from flowgentic.fleet import Reply
+        from impeccable.transports import latest_marker
+
+        if latest_marker(messages)["agent"] == self.agent:
+            return Reply("Screening seems wise.", (), finish_reason="stop", model=self.model)
+        return await self.inner.complete(messages, tools, **kwargs)
+
+
+class FirstReply:
+    """Wraps a level's transport: the first agent it is asked about (the warm-up aside) gets
+    ``calls(state)`` as its first reply, and the observation that agent is asked with next is
+    kept in ``after``; every other answer is the inner transport's."""
+
+    model = "fixture"
+
+    def __init__(self, calls):
+        self.calls, self.agent, self.after = calls, None, None
+
+    def __call__(self, inner, ctx):
+        self.inner, self.lookup = inner, ctx.lookup
+        return self
+
+    async def complete(self, messages, tools=None, **kwargs):
+        from flowgentic.fleet import Reply, ToolCall
+        from impeccable.transports import latest_marker
+
+        agent = latest_marker(messages)["agent"]
+        if agent != "warmup" and self.agent is None:
+            self.agent = agent
+            calls = self.calls(self.lookup(agent))
+            tcs = tuple(ToolCall(f"first_{i}", n, a) for i, (n, a) in enumerate(calls))
+            return Reply("", tcs, finish_reason="tool_calls", model=self.model)
+        if agent == self.agent and self.after is None:
+            self.after = messages[-1]["content"]
+        return await self.inner.complete(messages, tools, **kwargs)
+
+
+def _confirmed(values, cfg):
+    from impeccable.chem import mean_se
+
+    mean, se = mean_se(values, cfg.sigma_fg)
+    return mean <= cfg.theta_lead and se <= cfg.confirm_se
+
+
+@needs_flowgentic
+def test_fixture_end_to_end(tmp_path):
+    """One target through every stage with the fixture, through the script's ``run``: every
+    action at both levels, a borderline re-dock, a refinement past one set, S2 rounds that change
+    the S3-FG verdict on the lead, ``stop`` and ``report`` without a child, each model reply kept;
+    the validator calls the run valid and MiniApp's telemetry is complete."""
+    from impeccable.chem import fg_set
+    from impeccable.config import target_seed
+    from impeccable.metrics import decision_rows
+    from miniapp_impeccable import main
+
+    live = tmp_path / "live"
+    argv = ["run", "--config", SMALL_PATH, "--planner", "fixture", "--targets", "1"]
+    code = main([*argv, "--run-dir", str(live)])
+    assert code == 0
+    run, verdict = load_and_validate(live)
+    rows = decision_rows(run)
+    actions = {r["action"] for r in rows}
+    assert actions >= {"screen", "send", "stop", "dock", "esmacs_cg", "ddmd_round", "esmacs_fg"}
+    assert "report" in actions
+    assert any(r["action"] == "dock" and r["args"]["exhaustiveness"] == 4 for r in rows)
+    assert verdict.outcome == "valid", verdict.reasons
+    report = json.loads(next((live / "telemetry").glob("*.wfminiapi.report.json")).read_text())
+    assert report["telemetry_complete"] is True
+    assert run.manifest["outcomes"] == {"T0": "stopped_lead"}
+    assert run.manifest["mode"] == "fixture" and run.manifest["targets"] == ["T0"]
+
+    # a refinement past one set: a compound with a second S3-CG or S3-FG set
+    sets = {}
+    for r in run.decisions:
+        if r["tool"] in ("esmacs_cg", "esmacs_fg"):
+            key = (r["tool"], r["args"]["compound"])
+            sets[key] = sets.get(key, 0) + 1
+    assert max(sets.values()) > 1
+
+    # S2 changes the S3-FG verdict on the lead: its sets without the rounds would not confirm it
+    (stop,) = [r for r in run.decisions if r["tool"] == "stop"]
+    lead, seed = stop["args"]["lead"], target_seed(run.config, 0)
+    fg = [
+        res
+        for res in run.results.values()
+        if res.get("input", {}).get("tool") == "esmacs_fg" and res["input"]["cid"] == lead
+    ]
+    assert fg and all(res["input"]["rounds_done"] > 0 for res in fg)
+    with_s2 = [res["output"]["value"]["estimate"] for res in fg]
+    without = [fg_set(seed, lead, res["input"]["k"], 0, run.config) for res in fg]
+    assert _confirmed(with_s2, run.config) and not _confirmed(without, run.config)
+
+    # the real tool schemas accept every reply the fixture gives: nothing is rejected
+    assert events_named(run, "DecisionRejected") == []
+
+    # stop and report authorize nothing
+    childless = {r["decision_id"] for r in run.decisions if r["tool"] in ("stop", "report")}
+    kids = ("WorkerStarted", "TaskDone", "TaskFailed", "ExecutorStarted")
+    assert not [e for n in kids for e in events_named(run, n) if e["decision_id"] in childless]
+
+    # the model's raw replies, one per attempt
+    replies = (live / "model" / "replies.jsonl").read_text().splitlines()
+    assert len(replies) == len(events_named(run, "ModelCall"))
+    assert {json.loads(line)["actor"] for line in replies} == {"fixture", "warmup"}
+
+
+@needs_flowgentic
+def test_small_targets_all_reach_a_lead(tmp_path):
+    """small.yaml's seed: all four targets reach a confirmed lead with the fixture, target 0
+    with a borderline re-dock (pre-flight F29)."""
+    from miniapp_impeccable import main
+
+    run_dir = tmp_path / "run"
+    code = main(["run", "--config", SMALL_PATH, "--planner", "fixture", "--run-dir", str(run_dir)])
+    assert code == 0
+    run, verdict = load_and_validate(run_dir)
+    assert verdict.outcome == "valid", verdict.reasons
+    assert run.manifest["outcomes"] == {f"T{t}": "stopped_lead" for t in range(4)}
+    redocks = [r for r in run.decisions if r["tool"] == "dock" and r["args"]["exhaustiveness"] == 4]
+    assert any(r["target"] == "T0" for r in redocks)
+
+
+@needs_flowgentic
+def test_bad_replies_end_one_target(tmp_path):
+    """A coordinator model that answers T1 with text only: T1 ends planner_invalid_output after
+    max_attempts rejected replies, with no decision; T0 is untouched."""
+    coordinator = fixture_fleet_with(TextOnlyFor("T1"))
+    code, run_dir = run_with(tmp_path, targets=2, coordinator=coordinator)
+    run, verdict = load_and_validate(run_dir)
+    assert run.manifest["outcomes"] == {"T0": "stopped_lead", "T1": "planner_invalid_output"}
+    assert code == 0 and verdict.outcome == "valid", verdict.reasons
+    rejected = [e for e in events_named(run, "DecisionRejected") if e["target"] == "T1"]
+    assert len(rejected) == SMALL.max_attempts
+    assert all(e["reason"] == "invalid reply: no tool call" for e in rejected)
+    assert not [r for r in run.decisions if r["target"] == "T1"]
+
+
+@needs_flowgentic
+def test_executor_without_budget_reports(tmp_path):
+    """A dock job whose budget runs out after six docks reports what it has (pre-flight F32);
+    then nothing is allowed and the target ends budget_exhausted without another model call."""
+    from impeccable.metrics import send_compounds
+
+    code, run_dir = run_with(tmp_path, targets=1, budget=1.3)
+    run, verdict = load_and_validate(run_dir)
+    assert code == 0 and verdict.outcome == "valid", verdict.reasons
+    assert run.manifest["outcomes"] == {"T0": "budget_exhausted"}
+    (send,) = [r for r in run.decisions if r["tool"] == "send"]
+    (report,) = [r for r in run.decisions if r["tool"] == "report"]
+    sent = send_compounds(send["args"])
+    assert report["args"]["compounds"] == sent
+    docked = [r["args"]["compound"] for r in run.decisions if r["tool"] == "dock"]
+    recorded = run.results[f"{send['decision_id']}/report"]["report"]
+    assert sorted(recorded) == sorted(docked) and len(docked) == 6 < len(sent)
+    calls = [e for e in events_named(run, "ModelCall") if e["level"] == "coordinator"]
+    assert [e["agent"] for e in calls] == ["warmup", "T0", "T0"]  # screen, send; then none
+
+
+@needs_flowgentic
+def test_refused_stop_and_report_reach_the_next_observation(tmp_path):
+    """A refused ``stop`` (the coordinator's inline tool) and a refused ``report`` (the
+    executor's) come back through Flowgentic, and the agent's next observation gives the reason
+    in its last-action part; nothing is committed for them, and they take no number."""
+    stop = FirstReply(lambda state: [("stop", {"lead": "c000000"})])
+    report = FirstReply(lambda job: [("report", {"compounds": list(job.compounds)})])
+    code, run_dir = run_with(
+        tmp_path,
+        targets=1,
+        coordinator=fixture_fleet_with(stop),
+        executor=fixture_fleet_with(report),
+    )
+    run, verdict = load_and_validate(run_dir)
+    assert code == 0 and verdict.outcome == "valid", verdict.reasons
+    assert run.manifest["outcomes"] == {"T0": "stopped_lead"}
+    assert stop.agent == "T0" and report.agent == "T0/d1"
+    assert 'Refused: stop {"lead": "c000000"}: c000000 is not confirmed' in stop.after
+    assert "Refused: report" in report.after and "no result yet for" in report.after
+    rejected = {(e["level"], e["action"]) for e in events_named(run, "DecisionRejected")}
+    assert rejected == {("coordinator", "stop"), ("executor", "report")}
+    first = next(r for r in run.decisions if r["agent"] == "T0")
+    assert (first["decision_id"], first["tool"]) == ("T0/d0", "screen")
+    first = next(r for r in run.decisions if r["agent"] == "T0/d1")
+    assert (first["decision_id"], first["tool"]) == ("T0/d1/r1.0", "dock")
+
+
+@needs_flowgentic
+def test_replay_of_a_fixture_run_repeats_it(tmp_path):
+    """A replay of a two-target fixture run, with one target admitted at a time instead of two,
+    makes the same decisions on the same evidence: the pair is valid, and the replay's run.json
+    names the live run and shares its pair id."""
+    import dataclasses
+
+    from impeccable.run import run_once
+    from impeccable.validate import validate_pair
+
+    cfg = dataclasses.replace(SMALL, targets=2)
+    live, replay = tmp_path / "live", tmp_path / "replay"
+    assert run_once(cfg, "fixture", live, admit=2) == 0
+    assert run_once(cfg, "replay", replay, replay_of=live, admit=1) == 0
+    verdict = validate_pair(live, replay)
+    assert verdict.outcome == "valid", verdict.reasons
+    first, second = (json.loads((d / "run.json").read_text()) for d in (live, replay))
+    assert second["replay_of"] == first["run_id"] and second["pair_id"] == first["pair_id"]
+    assert second["mode"] == "replay" and second["outcomes"] == first["outcomes"]
+
+
+@needs_flowgentic
+def test_run_refuses_a_live_planner_and_a_used_run_dir(tmp_path, capsys):
+    """``run`` refuses the live planner, which it does not wire yet, and ``run_once`` refuses a
+    directory that holds a run already; both with exit status 2 and nothing written."""
+    from impeccable.run import run_once
+    from miniapp_impeccable import main
+
+    run_dir = tmp_path / "run"
+    argv = ["run", "--config", SMALL_PATH, "--planner", "live", "--run-dir", str(run_dir)]
+    assert main(argv) == 2
+    assert not run_dir.exists()
+    assert "--planner fixture" in capsys.readouterr().err
+    run_dir.mkdir()
+    (run_dir / "run.json").write_text("{}")
+    assert run_once(SMALL, "fixture", run_dir) == 2
+    assert sorted(p.name for p in run_dir.iterdir()) == ["run.json"]

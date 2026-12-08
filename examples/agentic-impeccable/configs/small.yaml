@@ -1,8 +1,10 @@
 # The small fixture workload: 4 targets, no kernel work, for the tests.
 config_version: 1
 # the run
-# Seed 5 chosen by walking the fixture thresholds over chem: all 4 targets reach a confirmed lead
-# (at least 47 of 120 budget left) and target 0 includes a borderline re-dock.
+# Seed 5 chosen by walking the fixture thresholds over chem: with the fixture planner, all 4
+# targets reach a confirmed lead and target 0 includes a borderline re-dock. A whole run through
+# run_once leaves each target at least 47.8 of 120 budget (T1 the least; T0 52.2, T2 56.4,
+# T3 57.5); test_small_targets_all_reach_a_lead checks the leads and the re-dock.
 seed: 5
 targets: 4
 admit: 4

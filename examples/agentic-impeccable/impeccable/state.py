@@ -336,6 +336,10 @@ class JobState:
         if tool != "compound_info":
             self._flight[(tool, cid)] = self._flight.get((tool, cid), 0) + 1
 
+    def in_flight(self, tool: str, cid: str) -> int:
+        """The committed ``tool`` calls on ``cid`` without a result yet."""
+        return self._flight.get((tool, cid), 0)
+
     def release(self, tool: str, cid: str) -> None:
         """A committed call failed or was cancelled: it leaves the in-flight count. The budget
         charged at commit is not refunded."""
