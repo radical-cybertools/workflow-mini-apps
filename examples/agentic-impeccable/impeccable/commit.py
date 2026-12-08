@@ -58,10 +58,12 @@ def outcome_of(error: str | None, level: str) -> str:
     the run's error, ``"<exception type>: <message>"``. A cause of the model's own gets the same
     outcome at both levels: a reply that stays invalid (``InvalidOutput``) and an agent the model
     never ends within ``max_model_calls`` (``ModelCallLimitExceeded``) are both
-    ``planner_invalid_output``; the model service's errors are ``planner_service_failed``. An
-    executor's other failure is ``executor_failed``; a coordinator's is not a terminal outcome,
-    so the validator calls the run invalid and the error shows. A replay's ``LiveEnded`` ends the
-    target where its live run ended it, with that outcome."""
+    ``planner_invalid_output`` (but a coordinator's limit on a target that allows nothing,
+    which the driver ends ``budget_exhausted``); the model service's errors are
+    ``planner_service_failed``. An executor's other failure is ``executor_failed``; a
+    coordinator's is not a terminal outcome, so the validator calls the run invalid and the
+    error shows. A replay's ``LiveEnded`` ends the target where its live run ended it, with that
+    outcome."""
     name, _, said = (error or "").partition(":")
     name, said = name.strip(), said.strip()
     if name in ("TargetEnd", "LiveEnded") and said:

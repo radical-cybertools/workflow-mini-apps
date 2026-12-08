@@ -1854,6 +1854,95 @@ def test_the_model_call_limit_ends_the_target_planner_invalid_output(tmp_path):
     assert failed["reason"] == "planner_invalid_output"
 
 
+class DockAll:
+    """Wraps the executor's transport: a job's first reply docks every compound of the job at
+    exhaustiveness 1, whatever the budget left, as a live model may (the fixture's rule keeps
+    within it); every other answer is the inner transport's."""
+
+    model = "fixture"
+
+    def __init__(self):
+        self.asked = set()
+
+    def __call__(self, inner, ctx):
+        self.inner, self.lookup = inner, ctx.lookup
+        return self
+
+    async def complete(self, messages, tools=None, **kwargs):
+        from flowgentic.fleet import Reply, ToolCall
+        from impeccable.transports import latest_marker
+
+        agent = latest_marker(messages)["agent"]
+        if agent == "warmup" or agent in self.asked:
+            return await self.inner.complete(messages, tools, **kwargs)
+        self.asked.add(agent)
+        job = self.lookup(agent)
+        calls = [("dock", {"compound": c, "exhaustiveness": 1}) for c in job.compounds]
+        tcs = tuple(ToolCall(f"all_{i}", n, a) for i, (n, a) in enumerate(calls))
+        return Reply("", tcs, finish_reason="tool_calls", model=self.model)
+
+
+def at_the_limit(tmp_path, budget):
+    """A fixture run of one target whose coordinator's first reply (a ``stop``) is refused, so
+    that its last decision, the ``send`` of a dock job, is its third and last model call
+    (``max_model_calls`` 3); the job's first reply docks every compound (``DockAll``). Then
+    its replay, which makes one coordinator call less: a refused reply is not a decision.
+    The two runs and the pair's verdict."""
+    from impeccable.metrics import load_run
+    from impeccable.validate import validate_pair
+
+    stop = FirstReply(lambda state: [("stop", {"lead": "c000000"})])
+    makers = {"coordinator": fixture_fleet_with(stop), "executor": fixture_fleet_with(DockAll())}
+    code, live = run_with(tmp_path, targets=1, budget=budget, max_model_calls=3, **makers)
+    assert code == 0
+    rep = replay_run(tmp_path / "rep", live)
+    runs = load_run(live), load_run(rep)
+    for run, n in zip(runs, (3, 2), strict=True):
+        assert len([e for e in events_named(run, "ModelCall") if e["agent"] == "T0"]) == n
+        assert [r["tool"] for r in run.decisions if r["agent"] == "T0"] == ["screen", "send"]
+        assert [e["logical_task_id"] for e in events_named(run, "EvidenceUsable")][-1] == (
+            "T0/d1/report"
+        )
+    rejected = [(e["level"], e["action"]) for e in events_named(runs[0], "DecisionRejected")]
+    assert rejected[0] == ("coordinator", "stop")
+    return runs, validate_pair(live, rep)
+
+
+@needs_flowgentic
+def test_the_model_call_limit_past_the_budget_ends_it_budget_exhausted(tmp_path):
+    """The coordinator's last allowed decision is its ``max_model_calls``-th model call; its dock
+    job's first reply commits six docks, which spend the budget to 0, and the other fourteen
+    are refused for budget; then the job reports. Nothing is allowed then: the target ends
+    ``budget_exhausted`` in the live run as in its replay, which makes one coordinator call
+    less, though Flowgentic checks the limit before ``trim``. The pair is valid."""
+    from impeccable.validate import validate_run
+
+    (live, rep), pair = at_the_limit(tmp_path, budget=1.3)
+    rejected = events_named(live, "DecisionRejected")
+    refused = [e["reason"] for e in rejected if e["level"] == "executor"]
+    assert refused == ["refused: budget left 0 is below the cost 0.05"] * 14
+    assert live.manifest["outcomes"] == rep.manifest["outcomes"] == {"T0": "budget_exhausted"}
+    assert [e["reason"] for e in events_named(live, "TargetEnded")] == [""]
+    assert validate_run(tmp_path / "run").outcome == "valid"
+    assert pair.outcome == "valid", pair.reasons
+
+
+@needs_flowgentic
+def test_the_model_call_limit_with_actions_left_ends_it_planner_invalid_output(tmp_path):
+    """The same run with the whole budget: after the coordinator's third and last model call,
+    actions are still allowed, so the limit ends the target ``planner_invalid_output``; the
+    replay, past T0's last record, ends it where the live run did. The pair passes."""
+    from impeccable.metrics import LIVE_ENDED
+    from impeccable.run import PASSING
+
+    (live, rep), pair = at_the_limit(tmp_path, budget=SMALL.budget)
+    assert live.manifest["outcomes"] == rep.manifest["outcomes"] == {"T0": "planner_invalid_output"}
+    assert [e["reason"] for e in events_named(rep, "TargetEnded")] == [
+        LIVE_ENDED.format("planner_invalid_output")
+    ]
+    assert pair.outcome in PASSING, pair.reasons
+
+
 @needs_flowgentic
 @pytest.mark.parametrize(
     "where", ["commit.EvidenceListener._warmup", "transports.FleetListener._keep"]

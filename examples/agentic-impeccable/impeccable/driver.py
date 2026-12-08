@@ -14,8 +14,10 @@ A target's outcome is set where its end is known: ``stop`` (``stopped_lead``), t
 listener (``worker_failed``; an executor's failure, by ``commit.outcome_of``), the run's
 deadline (``deadline``, ``_cut``), else the coordinator's own failure (``commit.outcome_of``:
 ``TargetEnd`` from ``trim``, ``InvalidOutput``, ``ReplayMismatch``, ``LiveEnded``, a model
-service's error). ``TargetEnded`` gives the reason when the trace must say why (the trace
-contract in ``metrics.py``).
+service's error, the model-call limit). The model-call limit on a target that allows nothing
+is ``budget_exhausted``, as ``trim`` would have ended it (``_limit_past_the_end``).
+``TargetEnded`` gives the reason when the trace must say why (the trace contract in
+``metrics.py``).
 
 When the run's deadline passes with targets still open, they end ``deadline``, a target not
 admitted yet starts no agent, and the agents are stopped (``_cut``). A run stopped from outside
@@ -41,6 +43,7 @@ from .config import Config
 from .context import RunContext
 from .metrics import OWN_DEADLINE
 from .prompts import WARMUP, coordinator_observation, warmup_observation
+from .state import TargetState
 
 log = logging.getLogger(__name__)
 
@@ -209,6 +212,17 @@ async def _cut(ctx: RunContext, agents) -> None:
         await asyncio.sleep(0.01)
 
 
+def _limit_past_the_end(state: TargetState, error: str | None) -> bool:
+    """Did the coordinator fail on its model-call limit (``ModelCallLimitExceeded``, the error
+    as ``commit.outcome_of`` reads it) where its target allows nothing? Flowgentic checks the
+    limit before it calls ``trim``, so when the last allowed decision spent the budget, the
+    limit refuses a model call that ``trim`` would not have let through: the target ended
+    ``budget_exhausted``, as when its agent is under the limit. A replay, whose agent makes no
+    model call for a refused reply, so fewer calls, ends it the same way."""
+    name = (error or "").partition(":")[0].strip()
+    return name == "ModelCallLimitExceeded" and state.outstanding is None and not state.allowed()
+
+
 async def _target(ctx: RunContext, agents, tid: str) -> None:
     from flowgentic.host import Agent
 
@@ -224,7 +238,10 @@ async def _target(ctx: RunContext, agents, tid: str) -> None:
             first = coordinator_observation(state)[0]
             result, _ = await agents.coord_host.submit(Agent(id=tid, input=first))
             if state.outcome is None and result.status == "failed":
-                state.outcome = outcome_of(result.error, "coordinator")
+                if _limit_past_the_end(state, result.error):
+                    state.outcome = "budget_exhausted"
+                else:
+                    state.outcome = outcome_of(result.error, "coordinator")
                 why = reason_of(result.error)
                 if why:
                     ctx.reasons[tid] = why
