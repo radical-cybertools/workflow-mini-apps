@@ -65,6 +65,19 @@ UNITS = {
 COORD_ID = re.compile(r"^(?P<target>[^/]+)/d(?P<j>\d+)$")
 EXEC_ID = re.compile(r"^(?P<job>[^/]+/d\d+)/r(?P<r>\d+)\.(?P<i>\d+)$")
 
+# The fields, and their types, that every event needs here; a run-level event has no target,
+# level or agent. An event without them is set aside (``Index.malformed``), never read.
+EVENT_FIELDS = {
+    "event_type": str,
+    "t_mono_ns": int,
+    "clock_domain": str,
+    "host": str,
+    "event_time": (int, float),
+}
+AGENT_FIELDS = {"target": str, "level": str, "agent": str}
+ID_FIELDS = ("decision_id", "logical_task_id")  # a string when present
+RUN_LEVEL = ("RunStarted", "RunEnded")
+
 
 @dataclass
 class Run:
@@ -92,6 +105,8 @@ def _read_events(path: Path) -> list[dict]:
             rec = json.loads(line)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{path.name}: line {n} is not valid JSON") from exc
+        if not isinstance(rec, dict):
+            raise ValueError(f"{path.name}: line {n} is not a JSON object")
         if rec.get("section") == "event" and str(rec.get("event_type", "")).startswith(PREFIX):
             out.append(rec)
     return out
@@ -152,7 +167,10 @@ def load_run(run_dir) -> Run:
     base = run_dir / "results"
     for f in sorted(base.rglob("*.json")):
         try:
-            results[f.relative_to(base).with_suffix("").as_posix()] = json.loads(f.read_text())
+            res = json.loads(f.read_text())
+            if not isinstance(res, dict):
+                raise ValueError("not a JSON object")
+            results[f.relative_to(base).with_suffix("").as_posix()] = res
         except (OSError, ValueError) as exc:
             problems.append(f"results file unreadable: {f.relative_to(run_dir)}: {exc}")
     config = _load_config(run_dir, manifest, problems) if manifest is not None else None
@@ -164,6 +182,33 @@ def load_run(run_dir) -> Run:
 
 def name_of(event: dict) -> str:
     return event["event_type"].removeprefix(PREFIX)
+
+
+def malformed(event) -> list[str]:
+    """The fields of ``EVENT_FIELDS`` (and, but for a run-level event, ``AGENT_FIELDS``) that an
+    event lacks or carries with another type, and the ``ID_FIELDS`` it carries as a non-string."""
+    if not isinstance(event, dict):
+        return ["all fields"]
+    need = dict(EVENT_FIELDS)
+    if str(event.get("event_type", "")).removeprefix(PREFIX) not in RUN_LEVEL:
+        need.update(AGENT_FIELDS)
+    bad = [
+        k
+        for k, kind in need.items()
+        if not isinstance(event.get(k), kind) or isinstance(event.get(k), bool)
+    ]
+    return bad + [
+        k for k in ID_FIELDS if event.get(k) is not None and not isinstance(event[k], str)
+    ]
+
+
+def describe(event) -> str:
+    """An event by its name and the id it is about, for a reason."""
+    if not isinstance(event, dict):
+        return repr(event)[:60]
+    name = str(event.get("event_type", "")).removeprefix(PREFIX) or "event"
+    about = event.get("logical_task_id") or event.get("decision_id") or event.get("target")
+    return " ".join(str(x) for x in (name, about) if x) + f" (event {event.get('event_id')})"
 
 
 def child_id(rec: dict) -> str | None:
@@ -191,12 +236,18 @@ def send_compounds(args: dict) -> list[str]:
 
 
 class Index:
-    """A run's events grouped for lookup, and its decision records by id and agent."""
+    """A run's events grouped for lookup, and its decision records by id and agent. An event
+    without the fields every event needs is not indexed; ``malformed`` says which and why."""
 
     def __init__(self, run: Run):
         self.by_name: dict[str, list[dict]] = defaultdict(list)
+        self.malformed: list[str] = []
         for e in run.events or []:
-            self.by_name[name_of(e)].append(e)
+            lacks = malformed(e)
+            if lacks:
+                self.malformed.append(f"{describe(e)}: no valid {', '.join(lacks)}")
+            else:
+                self.by_name[name_of(e)].append(e)
         self.records = list(run.decisions or [])
         self.record: dict[str, dict] = {}
         self.by_agent: dict[str, list[dict]] = defaultdict(list)
@@ -251,11 +302,21 @@ def span(a: dict | None, b: dict | None, why: list[str], a_name: str, b_name: st
     return (b["t_mono_ns"] - a["t_mono_ns"]) / 1e9
 
 
+def opens(rec: dict) -> bool:
+    """Is this a target's first decision (``T/d0``) or one of a job's first reply (``r1.*``),
+    the only decisions that have no evidence to cite?"""
+    c, e = COORD_ID.match(rec["decision_id"]), EXEC_ID.match(rec["decision_id"])
+    return bool((c and int(c["j"]) == 0) or (e and int(e["r"]) == 1))
+
+
 def _edec1(ix: Index, rec: dict, commit: dict | None, why: list[str]):
-    """Commit minus the latest ``EvidenceUsable`` among the decision's evidence ids; None, and
-    no reason, for a decision with no evidence (a target's or job's first)."""
+    """Commit minus the latest ``EvidenceUsable`` among the decision's evidence ids. None with
+    no reason for a decision that ``opens`` a target or job; any other decision citing no
+    evidence is None with the reason "no evidence ids"."""
     ids = rec.get("evidence_ids") or []
     if not ids:
+        if not opens(rec):
+            why.append("no evidence ids")
         return None
     usable = [ix.first(ix.usable, e) for e in ids]
     if any(u is None for u in usable):
@@ -298,13 +359,14 @@ def _ec4(ix: Index, task: str, why: list[str]):
     if not started:
         why.append("no WorkerStarted")
         return None
-    if not done.get("t_admit_wall"):
+    admitted = done.get("t_admit_wall")
+    if not isinstance(admitted, (int, float)) or isinstance(admitted, bool) or not admitted:
         why.append("no admission time")
         return None
     if started[0]["host"] != done["host"]:
         why.append("worker on another host")
         return None
-    return started[0]["event_time"] - done["t_admit_wall"]
+    return started[0]["event_time"] - admitted
 
 
 def _barrier(ix: Index, rec: dict, why: list[str]):

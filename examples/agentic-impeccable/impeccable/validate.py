@@ -1,17 +1,17 @@
 """Is a run, or a live run and its replay, trustworthy enough to analyse?
 
 Outcomes, by precedence: ``incomplete`` (a file, ``run.json``'s ``ended``, or an event a complete
-run must have is missing) beats ``invalid`` (a rule of the design's "The validator" is broken)
-beats ``valid, metric unavailable`` (a metric's inputs are missing or on different clock
-domains) beats ``valid``. Every reason found is listed. Each rule has its own reason text, the
-constants below; details follow it after a colon. What a run directory and its events must
-carry is in ``metrics``."""
+run must have is missing, or an event lacks a field every event needs) beats ``invalid`` (a
+rule of the design's "The validator" is broken) beats ``valid, metric unavailable`` (a
+metric's inputs are missing or on different clock domains) beats ``valid``. Every reason found
+is listed. Each rule has its own reason text, the constants below; details follow it after a
+colon. What a run directory and its events must carry is in ``metrics``."""
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Literal
 
+from .canon import digest
 from .metrics import (
     COORD_ID,
     EXEC_ID,
@@ -42,6 +42,8 @@ EVIDENCE_LATE = "committed before its evidence was usable"
 MORE_CHILDREN = "decision has more children than its action allows"
 FEWER_CHILDREN = "decision has fewer children than its action allows"
 INPUT_HASH = "input hash does not match its parent's evidence"
+INPUT_DECISION = "task input does not match its decision"
+PAYLOAD = "delivered evidence differs from its recorded result"
 ELIGIBLE = "compound not eligible for its stage"
 CAP = "cap exceeded"
 STOP = "stop without a confirmed lead"
@@ -49,8 +51,10 @@ REPORT = "executor report differs from its tasks' results"
 OUTSTANDING = "more than one coordinator action outstanding"
 PARENT_TARGET = "parent from another target"
 TERMINAL = "target has no terminal outcome"
+MALFORMED = "malformed event"
 # ... and per pair
 REPLAY_OF = "replay_of does not name the live run"
+PAIR_ID = "pair_id is not the live run's"
 SAME_TARGETS = "targets or seeds differ"
 SAME_CONFIG = "configs differ apart from the admission limit"
 SAME_DECISIONS = "decisions differ"
@@ -250,11 +254,35 @@ def _outstanding(ix: Index, found: _Found) -> None:
                 found.invalid.append(f"{OUTSTANDING}: {did} before {ev} was usable")
 
 
+def _asked(rec: dict, inp: dict, batch: int) -> list[str]:
+    """How a task's recorded input differs from the call its decision committed: the tool, the
+    compound (for a screen the batch: the target's earlier screens, as each commit advances
+    it), a dock's exhaustiveness, and the parents, which are the decision's evidence ids."""
+    tool, args = rec["tool"], rec["args"]
+    want = {"tool": "ml1" if tool == "screen" else tool}
+    if tool == "screen":
+        want["batch"] = batch
+    else:
+        want["cid"] = args.get("compound")
+    diffs = [f"{k} {inp.get(k)!r} for {v!r}" for k, v in want.items() if inp.get(k) != v]
+    exh = inp["args"].get("exhaustiveness")
+    if tool == "dock" and exh != args.get("exhaustiveness"):
+        diffs.append(f"exhaustiveness {exh!r} for {args.get('exhaustiveness')!r}")
+    parents, evidence = [p for p, _ in inp["parents"]], list(rec.get("evidence_ids") or [])
+    if parents != evidence:
+        diffs.append(f"parents {parents} for evidence {evidence}")
+    return diffs
+
+
 def _inputs(run: Run, ix: Index, found: _Found) -> None:
-    """Each finished task's input hash, recomputed with its parents' evidence as recorded in the
-    events, equals the hash the input and the worker carry; no parent from another target."""
+    """Each finished task's input is the call its decision committed (``_asked``), and its input
+    hash, recomputed with its parents' evidence as recorded in the events, equals the hash the
+    input and the worker carry; no parent from another target."""
+    screens: Counter = Counter()
     for rec in ix.records:
         lid = child_id(rec) if rec["tool"] in TASK_ACTIONS else None
+        batch = screens[rec["target"]]
+        screens[rec["target"]] += rec["tool"] == "screen"
         if lid is None or not ix.done.get(lid):
             continue
         res = run.results.get(lid)
@@ -263,6 +291,7 @@ def _inputs(run: Run, ix: Index, found: _Found) -> None:
             continue
         try:
             inp, out = res["input"], res["output"]
+            diffs = _asked(rec, inp, batch)
             parents = []
             for pid, h in inp["parents"]:
                 eu = ix.first(ix.usable, pid)
@@ -270,14 +299,52 @@ def _inputs(run: Run, ix: Index, found: _Found) -> None:
                     found.invalid.append(f"{INPUT_HASH}: {lid}: parent {pid} never usable")
                 elif eu["target"] != rec["target"]:
                     found.invalid.append(f"{PARENT_TARGET}: {lid}: {pid}")
-                parents.append([pid, eu["payload_hash"] if eu else h])
+                parents.append([pid, eu.get("payload_hash") if eu else h])
             expected = input_hash_of({**inp, "parents": parents})
             ok = expected == inp["input_hash"] == out["input_hash"]
-        except (KeyError, TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError):
             found.invalid.append(f"{INPUT_HASH}: {lid}: input or output unreadable")
             continue
+        if diffs:
+            found.invalid.append(f"{INPUT_DECISION}: {lid}: {'; '.join(diffs)}")
         if not ok:
             found.invalid.append(f"{INPUT_HASH}: {lid}")
+
+
+def _payloads(run: Run, ix: Index, found: _Found) -> None:
+    """The evidence delivered is the result recorded. A finished or delivered task's output
+    carries the digest of its value, and so do its ``ResultReady`` and ``EvidenceUsable``; a
+    delivered report's events carry the digest of the recorded report, which ``_report``
+    rebuilds from its job's results."""
+    for rec in ix.records:
+        lid = evidence_id(rec)
+        if rec["tool"] in TASK_ACTIONS:
+            if not (ix.done.get(lid) or ix.usable.get(lid)):
+                continue
+            res = run.results.get(lid)
+            if res is None:
+                found.incomplete.append(f"results file missing for {lid}")
+                continue
+            out = res.get("output")
+            if not isinstance(out, dict) or "value" not in out:
+                found.invalid.append(f"{PAYLOAD}: {lid}: no recorded value")
+                continue
+            h = digest(out["value"])
+            if out.get("payload_hash") != h:
+                found.invalid.append(f"{PAYLOAD}: {lid}: its results file")
+        elif rec["tool"] == "send":
+            if not (ix.ready.get(lid) or ix.usable.get(lid)):
+                continue
+            report = (run.results.get(lid) or {}).get("report")
+            if report is None:
+                found.incomplete.append(f"results file missing for {lid}")
+                continue
+            h = digest(report)
+        else:
+            continue
+        for name, table in (("ResultReady", ix.ready), ("EvidenceUsable", ix.usable)):
+            if any(e.get("payload_hash") != h for e in table.get(lid, [])):
+                found.invalid.append(f"{PAYLOAD}: {lid}: its {name}")
 
 
 # ---- the funnel's rules, replayed over the recorded results
@@ -289,7 +356,8 @@ def _value(run: Run, ix: Index, rec: dict) -> tuple[bool, dict | None]:
     lid = child_id(rec)
     if not ix.usable.get(lid):
         return False, None
-    return True, (run.results.get(lid) or {}).get("output", {}).get("value")
+    out = (run.results.get(lid) or {}).get("output")
+    return True, out.get("value") if isinstance(out, dict) else None
 
 
 def _failed(ix: Index, rec: dict) -> bool:
@@ -371,10 +439,14 @@ def _funnel(run: Run, ix: Index, found: _Found) -> None:
 
 
 def _dock(ix: Index, rec: dict, job: dict, found: _Found) -> None:
-    """A first dock at exhaustiveness 1, once; a re-dock at 4 only after the first's result."""
+    """A first dock at exhaustiveness 1, once; a re-dock at 4 only after the first's result. A
+    failed or cancelled call is released: it is not a dock, and the compound may be docked at
+    exhaustiveness 1 again."""
     did, args = rec["decision_id"], rec["args"]
     cid, exh = args.get("compound"), args.get("exhaustiveness")
     if exh == 1:
+        if _failed(ix, rec):
+            return
         if cid in job["first"]:
             found.invalid.append(f"{ELIGIBLE}: {did}: {cid} docked twice at exhaustiveness 1")
         job["first"][cid] = ix.first(ix.usable, child_id(rec))
@@ -385,6 +457,8 @@ def _dock(ix: Index, rec: dict, job: dict, found: _Found) -> None:
 
 
 def _report(run: Run, ix: Index, rec: dict, job: dict, found: _Found) -> None:
+    """The recorded report is the one the job's applied results build; ``_payloads`` checks that
+    it is the one delivered."""
     if run.config is None or job["stage"] not in STAGES or job["blind"]:
         return
     rid = f"{rec['agent']}/report"
@@ -422,6 +496,7 @@ def check_run(run: Run) -> Verdict:
         found.incomplete += run.problems
         return found.verdict()
     ix = Index(run)
+    found.incomplete += [f"{MALFORMED}: {m}" for m in ix.malformed]
     _complete(run, ix, found)
     _committed_once(ix, found)
     _ids(ix, found)
@@ -430,6 +505,7 @@ def check_run(run: Run) -> Verdict:
     _evidence(ix, found)
     _outstanding(ix, found)
     _inputs(run, ix, found)
+    _payloads(run, ix, found)
     _funnel(run, ix, found)
     _metrics(run, found)
     return found.verdict()
@@ -443,11 +519,12 @@ def validate_run(run_dir) -> Verdict:
 
 
 def _tasks(run: Run) -> dict[str, tuple]:
-    """Each task's input and evidence hashes, by logical id."""
+    """Each task's input hash and the digest of its recorded value (not the hash its file
+    declares), by logical id."""
     return {
-        lid: (res["input"].get("input_hash"), res["output"].get("payload_hash"))
+        lid: (res["input"].get("input_hash"), digest(res["output"].get("value")))
         for lid, res in run.results.items()
-        if "input" in res and "output" in res
+        if isinstance(res.get("input"), dict) and isinstance(res.get("output"), dict)
     }
 
 
@@ -465,8 +542,9 @@ def check_pair(live: Run, replay: Run) -> Verdict:
     """Both runs at least ``valid, metric unavailable`` on their own, and the replay repeats the
     live run: it names it, the same targets, seeds and config (the admission limit aside), the
     same committed decisions, the same tasks with the same input and evidence hashes, the same
-    outcomes. Times, admission limit, delay and Flowgentic's keys may differ. ``replay_of`` is
-    the live run's directory, absolute or relative to the working directory."""
+    outcomes. Times, admission limit, delay and Flowgentic's keys may differ. The replay names
+    its live run by ids, never by path, so runs can be moved: its ``replay_of`` is the live
+    run's ``run_id`` and its ``pair_id`` the live run's."""
     found = _Found()
     for name, run in (("live", live), ("replay", replay)):
         v = check_run(run)
@@ -479,9 +557,11 @@ def check_pair(live: Run, replay: Run) -> Verdict:
             found.unavailable += reasons
     if None in (live.manifest, replay.manifest, live.decisions, replay.decisions):
         return found.verdict()
-    named = replay.manifest.get("replay_of")
-    if not named or live.run_dir is None or Path(named).resolve() != live.run_dir.resolve():
+    named, pair = replay.manifest.get("replay_of"), replay.manifest.get("pair_id")
+    if not named or named != live.manifest.get("run_id"):
         found.invalid.append(f"{REPLAY_OF}: {named}")
+    if not pair or pair != live.manifest.get("pair_id"):
+        found.invalid.append(f"{PAIR_ID}: {pair}")
     for key in ("targets", "seed"):
         if live.manifest.get(key) != replay.manifest.get(key):
             found.invalid.append(f"{SAME_TARGETS}: {key}")

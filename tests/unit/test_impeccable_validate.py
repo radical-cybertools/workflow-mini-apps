@@ -5,6 +5,7 @@ import copy
 import dataclasses
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -178,9 +179,9 @@ class Builder:
             tool = self.calls[did]["inp"]["tool"]
             self.jobs[common["agent"]][2].append((tool, self.calls[did]["inp"]["cid"], value))
 
-    def cancel(self, did):
+    def cancel(self, did, reason="cancelled"):
         lid, common = self._task(did)
-        self.emit("TaskFailed", f"{lid}:failed", reason="cancelled", **common)
+        self.emit("TaskFailed", f"{lid}:failed", reason=reason, **common)
 
     def task(self, did, tool, args, evidence, value, **inp):
         self.commit(did, tool, args, evidence, **inp)
@@ -273,9 +274,11 @@ def trace(
 ) -> Run:
     """A valid two-target run. T0 screens, docks two compounds (one borderline re-dock in a
     reply of its own), runs S3-CG, S2 and S3-FG on one and stops on it as a confirmed lead. T1
-    screens, then its planner fails twice (``planner_invalid_output``), or with
-    ``t1="cancelled"`` its first dock is cancelled at the deadline. One clock domain, times in
-    ns, unless pinned (ms) or moved. The keyword times pin the focal decision of ``level``."""
+    screens, then its planner fails twice (``planner_invalid_output``); with
+    ``t1="cancelled"`` its first dock is cancelled at the deadline; with ``t1="retried"`` one of
+    its two first docks fails, the executor docks that compound again at exhaustiveness 1 and
+    reports, and the deadline ends it. One clock domain, times in ns, unless pinned (ms) or
+    moved. The keyword times pin the focal decision of ``level``."""
     focal = FOCAL[level]
     pins = dict(pins or {})
     given = dict(usable=usable_ms, commit=commit_ms, start=start_ms, first_usable=first_usable_ms)
@@ -339,6 +342,28 @@ def trace(
         b.reject("T1", "the reply has no tool call")
         b.reject("T1", "unknown tool 'dok'")
         outcome = "planner_invalid_output"
+    elif t1 == "retried":
+        b.task("T1/d0", "screen", {}, (), {"top": TOP["T1"]}, batch=0)
+        b.send("T1/d1", "dock", ["c000021", "c000022"], ["T1/d0/ml1"])
+        for i, cid in enumerate(("c000021", "c000022")):
+            dock = {"compound": cid, "exhaustiveness": 1}
+            b.commit(f"T1/d1/r1.{i}", "dock", dock, (), cid=cid, exhaustiveness=1, attempt=0)
+            b.start(f"T1/d1/r1.{i}")
+        b.cancel("T1/d1/r1.0", reason="worker failed")
+        b.finish("T1/d1/r1.1", {"estimate": -8.0})
+        again = {"compound": "c000021", "exhaustiveness": 1}
+        b.task(
+            "T1/d1/r2.0",
+            "dock",
+            again,
+            ["T1/d1/r1.1/task"],
+            {"estimate": -8.8},
+            cid="c000021",
+            exhaustiveness=1,
+            attempt=0,
+        )
+        b.report("T1/d1/r3.0", ["T1/d1/r2.0/task"])
+        outcome = "deadline"
     else:
         b.task("T1/d0", "screen", {}, (), {"top": TOP["T1"]}, batch=0)
         b.send("T1/d1", "dock", ["c000021"], ["T1/d0/ml1"])
@@ -411,17 +436,26 @@ def record(run, did):
     return next(r for r in run.decisions if r["decision_id"] == did)
 
 
-def rebuild(inp, parents):
-    keep = {k: inp[k] for k in ("cid", "batch", "k", "rounds_done")}
-    return make_input(
-        seed=inp["target_seed"], tool=inp["tool"], cfg=SMALL, parents=parents, **keep, **inp["args"]
-    )
+def _set_input(run, lid, parents=None, **change):
+    """Rebuild a task's recorded input with other parents or fields, its hashes consistent."""
+    res = run.results[lid]
+    inp = res["input"]
+    kw = {k: inp[k] for k in ("tool", "cid", "batch", "k", "rounds_done")}
+    kw.update(inp["args"], **change)
+    parents = inp["parents"] if parents is None else parents
+    res["input"] = make_input(seed=inp["target_seed"], cfg=SMALL, parents=parents, **kw)
+    res["output"]["input_hash"] = res["input"]["input_hash"]
 
 
 def _set_parents(run, lid, parents):
-    res = run.results[lid]
-    res["input"] = rebuild(res["input"], parents)
-    res["output"]["input_hash"] = res["input"]["input_hash"]
+    _set_input(run, lid, parents)
+
+
+def _delivered(run, lid, payload_hash):
+    """The hash a result or report is delivered with, on its ResultReady and EvidenceUsable."""
+    for name in ("ResultReady", "EvidenceUsable"):
+        for e in events(run, name, logical_task_id=lid):
+            e["payload_hash"] = payload_hash
 
 
 def _rename(run, old, new):
@@ -502,6 +536,19 @@ MUTATIONS = {
     "no_target_ended": lambda r: r.events.remove(events(r, "TargetEnded", target="T1")[0]),
     "missing_results_file": lambda r: r.results.pop("T0/d0/ml1"),
     "config_changed": lambda r: r.manifest.update(config_hash=ZEROS),
+    # the evidence delivered is the result recorded
+    "report_delivered_otherwise": lambda r: _delivered(r, "T0/d2/report", ZEROS),
+    "task_delivered_otherwise": lambda r: _delivered(r, "T0/d3/r3.0/task", ZEROS),
+    "result_file_hash_wrong": lambda r: r.results["T0/d1/r1.0/task"]["output"].update(
+        payload_hash=ZEROS
+    ),
+    # a task's input is its decision's
+    "task_parents_not_its_evidence": lambda r: _set_parents(r, "T0/d1/r2.0/task", []),
+    "task_on_another_compound": lambda r: _set_input(r, "T0/d1/r2.0/task", cid="c000012"),
+    "task_at_another_exhaustiveness": lambda r: _set_input(r, "T0/d1/r2.0/task", exhaustiveness=1),
+    "task_runs_another_tool": lambda r: _set_input(r, "T0/d2/r1.0/task", tool="esmacs_fg"),
+    "screen_of_another_batch": lambda r: _set_input(r, "T1/d0/ml1", batch=1),
+    "later_decision_without_evidence": lambda r: record(r, "T0/d2").update(evidence_ids=[]),
 }
 
 
@@ -544,6 +591,15 @@ def test_first_decision_has_no_edec1_and_no_reason():
     for did in ("T0/d0", "T0/d1/r1.0"):
         row = by_id(rows, did)
         assert row["edec1_s"] is None and row["unavailable"] == ""
+
+
+def test_a_later_decision_without_evidence_says_so():
+    run = mutate(trace(), "later_decision_without_evidence")
+    record(run, "T0/d1/r2.0")["evidence_ids"] = []
+    rows = decision_rows(run)
+    for did in ("T0/d2", "T0/d1/r2.0"):
+        row = by_id(rows, did)
+        assert row["edec1_s"] is None and row["unavailable"] == "no evidence ids", row
 
 
 def test_rows_carry_args_and_ec4_wall_interval():
@@ -675,6 +731,15 @@ def test_bad_traces(tmp_path, mutation, outcome, reason):
         ("no_target_ended", "incomplete", "no TargetEnded for T1"),
         ("missing_results_file", "incomplete", "results file missing for T0/d0/ml1"),
         ("config_changed", "incomplete", "does not match run.json's config_hash"),
+        ("report_delivered_otherwise", "invalid", "delivered evidence differs from its recorded"),
+        ("task_delivered_otherwise", "invalid", "delivered evidence differs from its recorded"),
+        ("result_file_hash_wrong", "invalid", "delivered evidence differs from its recorded"),
+        ("task_parents_not_its_evidence", "invalid", "task input does not match its decision"),
+        ("task_on_another_compound", "invalid", "task input does not match its decision"),
+        ("task_at_another_exhaustiveness", "invalid", "task input does not match its decision"),
+        ("task_runs_another_tool", "invalid", "task input does not match its decision"),
+        ("screen_of_another_batch", "invalid", "task input does not match its decision"),
+        ("later_decision_without_evidence", "valid, metric unavailable", "T0/d2: no evidence ids"),
     ],
 )
 def test_each_rule(tmp_path, mutation, outcome, reason):
@@ -702,6 +767,40 @@ def test_cancelled_task_leaves_its_intervals_unavailable(tmp_path):
     assert any(r.startswith("T1/d1/r1.0: no WorkerStarted") for r in v.reasons), v
 
 
+def test_a_failed_first_dock_may_be_retried(tmp_path):
+    """A failed call is released, so its compound may be docked at exhaustiveness 1 again. The
+    failed task has no result, so its own row and the next reply's barrier wait are
+    unavailable; nothing is invalid."""
+    v = validate_run(write_trace(tmp_path, trace(t1="retried")))
+    assert v.outcome == "valid, metric unavailable", v
+    assert not any("compound not eligible" in r for r in v.reasons), v
+    assert "T1/d1/r1.0: no TaskDone; no ResultReady" in v.reasons, v
+
+
+MALFORMED = [
+    ("WorkerStarted", "T0/d1/r2.0/task", "clock_domain", None),
+    ("EvidenceUsable", "T0/d0/ml1", "target", None),
+    ("ResultReady", "T0/d2/r1.0/task", "t_mono_ns", "12"),
+]
+
+
+@pytest.mark.parametrize("name, lid, key, value", MALFORMED)
+def test_a_malformed_event_makes_the_run_incomplete(tmp_path, name, lid, key, value):
+    run = copy.deepcopy(trace())
+    event = events(run, name, logical_task_id=lid)[0]
+    if value is None:
+        del event[key]
+    else:
+        event[key] = value
+    path = write_trace(tmp_path, run)
+    loaded = load_run(path)
+    decision_rows(loaded), run_metrics(loaded)  # neither raises
+    v = validate_run(path)
+    assert v.outcome == "incomplete", v
+    want = f"malformed event: {name} {lid}"
+    assert any(r.startswith(want) and key in r for r in v.reasons), v
+
+
 def test_outcome_precedence_lists_every_reason(tmp_path):
     both = mutate(trace(), "report_numbers_differ", "missing_worker_start")
     v = validate_run(write_trace(tmp_path / "a", both))
@@ -718,8 +817,9 @@ def test_outcome_precedence_lists_every_reason(tmp_path):
 # ---- pairs
 
 
-def replay_of(live_dir, cfg=None, **kw) -> Run:
-    """A replay of ``trace()``: its own times, admission limit 1 and a delay; same decisions."""
+def replay_of(cfg=None, *, names="fixture-1", pair_id="p1", **kw) -> Run:
+    """A replay of ``trace()``: its own times, admission limit 1 and a delay; same decisions. It
+    names its live run by run id (``names``) and shares its ``pair_id``."""
     run = trace(
         mode="replay",
         cfg=cfg or dataclasses.replace(SMALL, admit=1),
@@ -728,25 +828,48 @@ def replay_of(live_dir, cfg=None, **kw) -> Run:
         start_ms=140,
         **kw,
     )
-    run.manifest.update(replay_of=str(live_dir), delay="esmacs_cg:T1:0.5")
+    run.manifest.update(replay_of=names, pair_id=pair_id, delay="esmacs_cg:T1:0.5")
     return run
 
 
 def test_pair_valid(tmp_path):
     live = write_trace(tmp_path / "live", trace())
-    rep = write_trace(tmp_path / "rep", replay_of(live))
+    rep = write_trace(tmp_path / "rep", replay_of())
     v = validate_pair(live, rep)
+    assert (v.outcome, v.reasons) == ("valid", [])
+
+
+def test_pair_still_valid_after_both_runs_move(tmp_path, monkeypatch):
+    write_trace(tmp_path / "a" / "live", trace())
+    write_trace(tmp_path / "a" / "rep", replay_of())
+    shutil.move(tmp_path / "a", tmp_path / "archive")
+    monkeypatch.chdir(tmp_path / "archive")
+    v = validate_pair("live", "rep")
     assert (v.outcome, v.reasons) == ("valid", [])
 
 
 def test_pair_with_other_evidence_is_invalid(tmp_path):
     live = write_trace(tmp_path / "live", trace())
-    rep = write_trace(tmp_path / "rep", replay_of(live, redock_value=-8.9))
+    rep = write_trace(tmp_path / "rep", replay_of(redock_value=-8.9))
     assert validate_run(rep).outcome == "valid"
     v = validate_pair(live, rep)
     assert v.outcome == "invalid"
     assert any("task hashes differ" in r and "T0/d1/r2.0/task" in r for r in v.reasons), v
     assert any("decisions differ" in r for r in v.reasons), v
+
+
+def test_pair_compares_the_recorded_values_not_the_hashes_files_declare(tmp_path):
+    live_run = trace()
+    lid = "T0/d1/r2.0/task"
+    declared = live_run.results[lid]["output"]["payload_hash"]
+    live = write_trace(tmp_path / "live", live_run)
+    rep_run = replay_of(redock_value=-8.9)
+    rep_run.results[lid]["output"]["payload_hash"] = declared
+    _delivered(rep_run, lid, declared)
+    v = validate_pair(live, write_trace(tmp_path / "rep", rep_run))
+    assert v.outcome == "invalid", v
+    assert any(r.startswith("replay: delivered evidence differs") for r in v.reasons), v
+    assert any("task hashes differ" in r and lid in r for r in v.reasons), v
 
 
 @pytest.mark.parametrize(
@@ -759,7 +882,7 @@ def test_pair_with_other_evidence_is_invalid(tmp_path):
 )
 def test_pair_needs_the_same_targets_seeds_and_outcomes(tmp_path, change, reason):
     live = write_trace(tmp_path / "live", trace())
-    rep = replay_of(live)
+    rep = replay_of()
     rep.manifest.update(change)
     rep_dir = write_trace(tmp_path / "rep", rep)
     assert validate_run(rep_dir).outcome == "valid"
@@ -770,20 +893,27 @@ def test_pair_needs_the_same_targets_seeds_and_outcomes(tmp_path, change, reason
 def test_pair_configs_may_differ_only_in_the_admission_limit(tmp_path):
     live = write_trace(tmp_path / "live", trace())
     cfg = dataclasses.replace(SMALL, admit=1, budget=100.0)
-    v = validate_pair(live, write_trace(tmp_path / "rep", replay_of(live, cfg=cfg)))
+    v = validate_pair(live, write_trace(tmp_path / "rep", replay_of(cfg)))
     assert v.outcome == "invalid", v
     assert "configs differ apart from the admission limit" in v.reasons, v
 
 
-def test_pair_replay_must_name_its_live_run(tmp_path):
+@pytest.mark.parametrize(
+    "ids, reason",
+    [
+        ({"names": "fixture-2"}, "replay_of does not name the live run: fixture-2"),
+        ({"names": None}, "replay_of does not name the live run: None"),
+        ({"pair_id": "p2"}, "pair_id is not the live run's: p2"),
+    ],
+)
+def test_pair_replay_names_its_live_run_by_ids(tmp_path, ids, reason):
     live = write_trace(tmp_path / "live", trace())
-    rep = write_trace(tmp_path / "rep", replay_of(tmp_path / "elsewhere"))
-    v = validate_pair(live, rep)
-    assert v.outcome == "invalid" and any("replay_of does not name" in r for r in v.reasons)
+    v = validate_pair(live, write_trace(tmp_path / "rep", replay_of(**ids)))
+    assert v.outcome == "invalid" and reason in v.reasons, v
 
 
 def test_pair_carries_each_runs_verdict(tmp_path):
     live = write_trace(tmp_path / "live", mutate(trace(), "run_not_ended"))
-    rep = write_trace(tmp_path / "rep", replay_of(live))
+    rep = write_trace(tmp_path / "rep", replay_of())
     v = validate_pair(live, rep)
     assert v.outcome == "incomplete" and "live: run has not ended" in v.reasons
