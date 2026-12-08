@@ -27,8 +27,24 @@ RECORD_KEYS = (
 class DecisionLog:
     def __init__(self, path):
         self.path = Path(path)
-        self._records = self.read(self.path) if self.path.exists() else []
+        self._records = []
+        if self.path.exists():
+            self.read(self.path)  # refuses a damaged middle line before anything is cut
+            self._drop_torn_tail()
+            self._records = self.read(self.path)
         self._seen = {r["key"] for r in self._records}
+
+    def _drop_torn_tail(self) -> None:
+        """Cut bytes after the last newline: a record a crash left half written was never
+        committed, and the next append must not run on to it."""
+        data = self.path.read_bytes()
+        end = data.rfind(b"\n") + 1
+        if end == len(data):
+            return
+        with self.path.open("r+b") as f:
+            f.truncate(end)
+            f.flush()
+            os.fsync(f.fileno())
 
     def append(self, rec: dict) -> None:
         missing = [k for k in RECORD_KEYS if k not in rec]

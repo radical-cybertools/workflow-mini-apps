@@ -106,6 +106,19 @@ def test_decision_log_fsync_and_torn_line(tmp_path):
     assert [r["decision_id"] for r in DecisionLog.read(path)] == ["T0/d0"]
 
 
+def test_append_after_a_torn_tail_keeps_both_records(tmp_path):
+    path = tmp_path / "d.jsonl"
+    DecisionLog(path).append(rec(0))
+    with path.open("a") as f:
+        f.write('{"decision_id": "T0/d9"')  # torn
+    log = DecisionLog(path)
+    assert not log.seen("k9")
+    log.append(rec(1))
+    assert [r["decision_id"] for r in DecisionLog.read(path)] == ["T0/d0", "T0/d1"]
+    again = DecisionLog(path)
+    assert again.seen("k0") and again.seen("k1")
+
+
 def test_decision_log_refuses_a_record_missing_a_key(tmp_path):
     log = DecisionLog(tmp_path / "d.jsonl")
     bad = rec()
