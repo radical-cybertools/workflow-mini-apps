@@ -8,7 +8,14 @@ action, and nothing here touches a clock or a random source.
 
 The caller (the runtime's admit and listener hooks) owns the sequence: check, commit, ``charge``
 the cost, run the task, then ``apply_*`` the result. ``apply_screen`` does not advance
-``next_batch`` and nothing here counts ``decisions``: the commitment does."""
+``next_batch`` and nothing here counts ``decisions``: the commitment does.
+
+Evidence: the ``apply_*`` methods take ``evidence=(id, payload_hash)``, the result's logical id
+and hash. ``TargetState.evidence`` is then the last applied screen or job report;
+``JobState.evidence`` the results of the job's highest applied reply, in call-index order. An
+agent's next decision cites that evidence (the observation's marker, the task's parents)."""
+
+import re
 
 from . import chem
 
@@ -21,6 +28,7 @@ STAGE_TOOLS = {
     "fg": ("ddmd_round", "esmacs_fg"),
 }
 _EPS = 1e-9
+_TASK_ID = re.compile(r"/r(?P<reply>\d+)\.(?P<index>\d+)/task$")  # an executor call's result
 
 
 class Refused(Exception):
@@ -55,6 +63,8 @@ class TargetState:
         self.decisions: int = 0
         self.outstanding: str | None = None  # a committed decision whose evidence has not arrived
         self.outcome: str | None = None
+        self.evidence: list[list[str]] = []  # [[id, payload_hash]] of the last applied result
+        self.last_result: dict | None = None  # the last applied screen or job report
 
     # ---- what the funnel knows
 
@@ -119,12 +129,20 @@ class TargetState:
         out = set()
         if self.next_batch < self._batches() and _fits(c.cost_ml1, self.budget_left):
             out.add("screen")
-        for stage in STAGES:
-            if _fits(self._min_send_cost(stage), self.budget_left) and self._eligible(stage):
-                out.add("send")
+        if self.send_stages():
+            out.add("send")
         if any(self.lead_confirmed(x) for x in self.fg):
             out.add("stop")
         return out
+
+    def send_stages(self) -> list[str]:
+        """The stages a ``send`` may go to now, in funnel order: affordable, with a compound
+        eligible for them."""
+        return [
+            s
+            for s in STAGES
+            if _fits(self._min_send_cost(s), self.budget_left) and self._eligible(s)
+        ]
 
     # ---- the coordinator's rules
 
@@ -190,16 +208,34 @@ class TargetState:
             raise ValueError(f"cannot charge {amount} with {self.budget_left} left")
         self.budget_left = max(0.0, round(self.budget_left - amount, 9))
 
-    def apply_screen(self, top: list[tuple[str, float]]) -> None:
-        """A batch's top compounds with their ML1 estimates arrived."""
-        for cid, est in top:
-            self.screened[cid] = est
+    def _applied(self, result: dict, evidence: tuple[str, str] | None) -> None:
+        eid = None
+        if evidence is not None:
+            eid, payload_hash = evidence
+            self.evidence = [[eid, payload_hash]]
+        self.last_result = {"id": eid, **result}
         self.outstanding = None
 
-    def apply_job(self, report: dict, stage: str | None = None, raw: dict | None = None) -> None:
+    def apply_screen(
+        self, top: list[tuple[str, float]], evidence: tuple[str, str] | None = None
+    ) -> None:
+        """A batch's top compounds with their ML1 estimates arrived. ``evidence``: the screen
+        task's ``(id, payload_hash)``, which becomes the target's evidence."""
+        for cid, est in top:
+            self.screened[cid] = est
+        self._applied({"action": "screen", "top": [[c, e] for c, e in top]}, evidence)
+
+    def apply_job(
+        self,
+        report: dict,
+        stage: str | None = None,
+        raw: dict | None = None,
+        evidence: tuple[str, str] | None = None,
+    ) -> None:
         """An executor job's report arrived. ``stage`` is the job's stage; without it it is told
         by the ``rounds`` key (fg) or must be given. ``raw`` is the job's recorded values per
-        compound (``JobState.finish`` passes it); without it each compound keeps its estimate."""
+        compound (``JobState.finish`` passes it); without it each compound keeps its estimate.
+        ``evidence``: the report's ``(id, payload_hash)``, which becomes the target's evidence."""
         if stage is None:
             if any("rounds" in v for v in report.values()):
                 stage = "fg"
@@ -218,7 +254,8 @@ class TargetState:
                 raise ValueError(f"unknown stage {stage!r}")
             if stage == "fg" and "rounds" in raw.get(cid, {}):
                 self.rounds.setdefault(cid, []).extend(raw[cid]["rounds"])
-        self.outstanding = None
+        entries = {cid: dict(entry) for cid, entry in report.items()}
+        self._applied({"action": "send", "stage": stage, "report": entries}, evidence)
 
 
 class JobState:
@@ -235,6 +272,10 @@ class JobState:
         self._sets: dict[str, list[float]] = {c: [] for c in self.compounds}  # dock/cg/fg values
         self._shifts: dict[str, list[float]] = {c: [] for c in self.compounds}  # S2 pose_shift
         self._flight: dict[tuple[str, str], int] = {}  # committed calls without a result yet
+        self.evidence: list[list[str]] = []  # [[id, payload_hash]] of the latest reply's results
+        self.last_results: list[dict] = []  # those results: id, tool, compound, value
+        self._reply: int | None = None  # the highest reply with an applied result
+        self._latest: dict[int, tuple[list[str], dict]] = {}  # its results by call index
 
     # ---- the executor's rules
 
@@ -295,9 +336,18 @@ class JobState:
             raise ValueError(f"no {tool} call in flight for {cid}")
         self._flight[(tool, cid)] -= 1
 
-    def apply(self, tool: str, cid: str, result: dict) -> None:
+    def apply(
+        self, tool: str, cid: str, result: dict, evidence: tuple[str, str] | None = None
+    ) -> None:
         """Record a task's result (only results ever enter the report); it ends the call's
-        time in flight."""
+        time in flight. ``evidence``: the task's ``(id, payload_hash)``, its id
+        ``<job>/r<reply>.<index>/task``; the results of the highest reply are the job's
+        evidence, in call-index order."""
+        at = None
+        if evidence is not None:
+            at = _TASK_ID.search(evidence[0])
+            if at is None:
+                raise ValueError(f"evidence {evidence[0]!r} is not an executor task's id")
         if self._flight.get((tool, cid), 0) > 0:
             self._flight[(tool, cid)] -= 1
         if cid not in self.compounds:
@@ -306,20 +356,41 @@ class JobState:
         if key not in result:
             raise ValueError(f"{tool} result for {cid} has no {key}")
         (self._shifts if tool == "ddmd_round" else self._sets)[cid].append(float(result[key]))
+        if at is None:
+            return
+        reply, index = int(at["reply"]), int(at["index"])
+        if self._reply is None or reply > self._reply:
+            self._reply, self._latest = reply, {}
+        if reply == self._reply:
+            entry = {"id": evidence[0], "tool": tool, "compound": cid, "value": dict(result)}
+            self._latest[index] = ([evidence[0], evidence[1]], entry)
+            self.evidence = [self._latest[i][0] for i in sorted(self._latest)]
+            self.last_results = [self._latest[i][1] for i in sorted(self._latest)]
 
-    def _can_call(self, cid: str) -> bool:
+    def allowed_calls(self, cid: str) -> list[tuple[str, dict]]:
+        """The simulation calls the rules allow now on ``cid``, as ``(tool, args)``: a dock at
+        the exhaustiveness its next result needs, or each tool of the stage that fits."""
         probes = {
             "dock": [("dock", {"exhaustiveness": 1 if not self._sets[cid] else 4})],
             "cg": [("esmacs_cg", {})],
             "fg": [("ddmd_round", {}), ("esmacs_fg", {})],
         }[self.stage]
+        out = []
         for tool, args in probes:
             try:
                 self.check_tool(tool, cid, **args)
             except Refused:
                 continue
-            return True
-        return False
+            out.append((tool, args))
+        return out
+
+    def _can_call(self, cid: str) -> bool:
+        return bool(self.allowed_calls(cid))
+
+    def raw(self, cid: str) -> dict:
+        """The job's recorded values for ``cid``: S1, S3-CG or S3-FG ``values`` and the S2
+        pose shifts (``rounds``), in the order they were applied."""
+        return {"values": list(self._sets[cid]), "rounds": list(self._shifts[cid])}
 
     def affordable(self) -> bool:
         """Is there a call the rules still allow on some compound of the job?"""
@@ -360,9 +431,10 @@ class JobState:
                 out[cid]["rounds"] = len(self._shifts[cid])
         return out
 
-    def finish(self) -> dict:
-        """Fold the job's results into the target and return the report."""
+    def finish(self, evidence: tuple[str, str] | None = None) -> dict:
+        """Fold the job's results into the target and return the report. ``evidence``: the
+        report's ``(id, payload_hash)``, passed to ``TargetState.apply_job``."""
         report = self.report()
-        raw = {c: {"values": list(self._sets[c]), "rounds": list(self._shifts[c])} for c in report}
-        self.target.apply_job(report, self.stage, raw)
+        raw = {c: self.raw(c) for c in report}
+        self.target.apply_job(report, self.stage, raw, evidence=evidence)
         return report

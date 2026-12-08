@@ -234,3 +234,92 @@ def test_report_waits_for_calls_in_flight():
         j.check_report(["c000001"])
     j.apply("dock", "c000001", {"estimate": -8.4})
     j.check_report(["c000001"])
+
+
+# ---- evidence and the last applied result (what an observation cites and shows)
+
+
+def test_target_evidence_is_the_last_applied_screen_or_report():
+    s = fresh_target()
+    assert s.evidence == [] and s.last_result is None
+    top = ml1_batch(s.seed, 0, SMALL)
+    s.apply_screen(top, evidence=("T0/d0/ml1", "sha256:a"))
+    assert s.evidence == [["T0/d0/ml1", "sha256:a"]]
+    assert s.last_result == {
+        "id": "T0/d0/ml1",
+        "action": "screen",
+        "top": [[c, e] for c, e in top],
+    }
+    cid = top[0][0]
+    report = {cid: {"estimate": -8.9, "se": SMALL.sigma_s1_exh1, "n": 1}}
+    s.apply_job(report, "dock", evidence=("T0/d1/report", "sha256:b"))
+    assert s.evidence == [["T0/d1/report", "sha256:b"]]
+    assert s.last_result == {
+        "id": "T0/d1/report",
+        "action": "send",
+        "stage": "dock",
+        "report": report,
+    }
+
+
+def test_apply_without_evidence_keeps_the_evidence():
+    s = fresh_target()
+    s.apply_screen([("c000001", -9.0)], evidence=("T0/d0/ml1", "sha256:a"))
+    s.apply_screen([("c000002", -9.1)])
+    assert s.evidence == [["T0/d0/ml1", "sha256:a"]]
+    assert s.last_result == {"id": None, "action": "screen", "top": [["c000002", -9.1]]}
+
+
+def test_job_evidence_is_its_highest_reply_in_call_index_order():
+    j = job("dock", ["c000001", "c000002"])
+    assert j.evidence == [] and j.last_results == []
+    j.apply("dock", "c000002", {"estimate": -8.2}, evidence=("T0/d1/r1.1/task", "sha256:b"))
+    j.apply("dock", "c000001", {"estimate": -8.4}, evidence=("T0/d1/r1.0/task", "sha256:a"))
+    assert j.evidence == [["T0/d1/r1.0/task", "sha256:a"], ["T0/d1/r1.1/task", "sha256:b"]]
+    assert [r["compound"] for r in j.last_results] == ["c000001", "c000002"]
+    assert j.last_results[0] == {
+        "id": "T0/d1/r1.0/task",
+        "tool": "dock",
+        "compound": "c000001",
+        "value": {"estimate": -8.4},
+    }
+    j.apply("dock", "c000001", {"estimate": -8.6}, evidence=("T0/d1/r2.0/task", "sha256:c"))
+    assert j.evidence == [["T0/d1/r2.0/task", "sha256:c"]]
+    assert [r["id"] for r in j.last_results] == ["T0/d1/r2.0/task"]
+
+
+def test_job_apply_refuses_an_evidence_id_that_is_not_a_task():
+    j = job("dock", ["c000001"])
+    with pytest.raises(ValueError, match="evidence"):
+        j.apply("dock", "c000001", {"estimate": -8.4}, evidence=("T0/d1/report", "sha256:a"))
+    assert j.evidence == [] and j.report() == {}
+
+
+def test_finish_passes_the_report_evidence_to_the_target():
+    s = fresh_target()
+    j = cg_job(s, ["c000001"])
+    j.apply("esmacs_cg", "c000001", {"estimate": -9.0}, evidence=("T0/d2/r1.0/task", "sha256:a"))
+    report = j.finish(evidence=("T0/d2/report", "sha256:r"))
+    assert s.evidence == [["T0/d2/report", "sha256:r"]]
+    assert s.last_result["report"] == report and s.last_result["stage"] == "cg"
+
+
+def test_send_stages_name_the_allowed_sends():
+    s = fresh_target()
+    assert s.send_stages() == []
+    s.apply_screen([("c000001", -9.0), ("c000002", -9.1)])
+    assert s.send_stages() == ["dock"]
+    s.docked["c000001"] = -8.9
+    assert s.send_stages() == ["dock", "cg"]
+    s.budget_left = 0.1
+    assert s.send_stages() == ["dock"]
+
+
+def test_allowed_calls_per_compound():
+    j = job("dock", ["c000001"])
+    assert j.allowed_calls("c000001") == [("dock", {"exhaustiveness": 1})]
+    j.apply("dock", "c000001", {"estimate": -8.4})
+    assert j.allowed_calls("c000001") == [("dock", {"exhaustiveness": 4})]
+    j.apply("dock", "c000001", {"estimate": -8.6})
+    assert j.allowed_calls("c000001") == []
+    assert j.raw("c000001") == {"values": [-8.4, -8.6], "rounds": []}
