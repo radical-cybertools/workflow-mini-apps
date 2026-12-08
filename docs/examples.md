@@ -6,7 +6,9 @@ install, follow [Run on HPC](hpc.md).
 
 All of them use the [MiniApp script](api/miniapp.md#the-script). The workflow examples
 keep their sizes in `config.yaml` and run under Dragon with GPU kernels in some tasks; see
-[Run on HPC](hpc.md). agentic-screening and agentic-impeccable take flags instead, and run on a laptop too. To try MiniApp on a laptop first, use the
+[Run on HPC](hpc.md). agentic-screening takes flags instead, and runs on a laptop too.
+agentic-impeccable keeps its sizes in a YAML config of its own (`--config configs/*.yaml`),
+and runs on a laptop too. To try MiniApp on a laptop first, use the
 [Quick start](getting-started.md#quick-start).
 
 **Reading the graphs.** A solid arrow is a dependency: the engine starts the second task
@@ -214,10 +216,11 @@ Its `jobs/scale` runs the campaign at fixed sizes, from 1,000 agents on one node
 
 ## agentic-impeccable: two levels of steering
 
-`examples/agentic-impeccable/miniapp_impeccable.py`. A steering mini-app shaped like
-IMPECCABLE, a drug-discovery campaign (Al Saadi et al., ICPP 2021), with synthetic evidence:
-it does not validate IMPECCABLE's science. It is an instance of the Planner–Executor motif: a
-planner reads the evidence a task returns and commits the next action, and an executor runs it.
+`examples/agentic-impeccable/miniapp_impeccable.py`, scope `impeccable`. A steering mini-app
+shaped like IMPECCABLE, a drug-discovery campaign (Al Saadi et al., ICPP 2021), with
+synthetic evidence: it does not validate IMPECCABLE's science. It is an instance of the
+Planner–Executor motif: a planner reads the evidence a task returns and commits the next
+action, and an executor runs it.
 
 Per protein target, a coordinator agent steers a funnel of stages: ML1 screening, S1 docking,
 S3-CG, then S2 and S3-FG. It sends each stage's compounds to an executor agent, which refines

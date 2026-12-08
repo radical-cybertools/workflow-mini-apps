@@ -1,6 +1,7 @@
 """The agentic-impeccable workload core: RNG, canonical hashing, the synthetic chemistry funnel and
 the config. Bit-exact values are pinned so the workload is identical on every machine."""
 
+import json
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -146,7 +147,9 @@ def test_small_and_pilot_load():
     assert SMALL.outage_s == 2 and SMALL.timeout_s == 10 and SMALL.max_attempts == 2
     pilot = load(PILOT_PATH)
     assert pilot.kernel == "matMulSimple2D" and pilot.kernel_size == 256
-    assert pilot.work_scale == 1 and pilot.config_version == 1 and pilot.model == "Qwen3-8B"
+    assert pilot.work_scale == 1 and pilot.config_version == 2 and pilot.model == "Qwen3-8B"
+    # version 2: max_tokens 2048, room for the largest legal reply
+    assert SMALL.config_version == 2 and pilot.max_tokens == SMALL.max_tokens == 2048
     assert pilot.kernel_s_per_rep > 0
 
 
@@ -170,3 +173,32 @@ def test_load_refuses_kernel_without_calibration(tmp_path):
         load(_write(tmp_path, kernel="matMulSimple2D", kernel_s_per_rep=0))
     with pytest.raises(ValueError, match="kernel_s_per_rep"):
         load(_write(tmp_path, kernel="matMulSimple2D", kernel_s_per_rep=-1.0))
+
+
+CONFIGS = sorted((EXAMPLE / "configs").glob("*.yaml"))
+
+
+def _hermes(calls) -> str:
+    """A reply's text as a hermes-format model writes its tool calls: one ``<tool_call>`` block
+    per call, each a JSON object of the tool's name and arguments."""
+    blocks = (json.dumps({"name": name, "arguments": args}) for name, args in calls)
+    return "\n".join(f"<tool_call>\n{block}\n</tool_call>" for block in blocks)
+
+
+@pytest.mark.parametrize("path", CONFIGS, ids=lambda p: p.name)
+def test_max_tokens_holds_the_largest_legal_reply(path):
+    """Each level's largest legal reply fits in ``max_tokens``, counted in characters (a token is
+    at least one character, so this bounds the tokens too); else the model is cut off before its
+    last tool call and the reply has none. The coordinator's: one ``send`` of a full dock job. An
+    executor's: one ``dock`` per compound of a full dock job, at exhaustiveness 4, or the job's
+    ``report``. Every compound id as long as the library's longest."""
+    cfg = load(path)
+    job = max(cfg.send_dock, cfg.send_cg, cfg.send_fg)
+    ids = [compound_id(cfg.library_size - 1 - i) for i in range(job)]
+    replies = {
+        "coordinator send": [("send", {"agent_id": "dock", "message": ",".join(ids)})],
+        "executor docks": [("dock", {"compound": c, "exhaustiveness": 4}) for c in ids],
+        "executor report": [("report", {"compounds": ids})],
+    }
+    for name, calls in replies.items():
+        assert len(_hermes(calls)) <= cfg.max_tokens, (name, len(_hermes(calls)))

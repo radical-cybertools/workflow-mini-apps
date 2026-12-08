@@ -99,7 +99,7 @@ machine (`impeccable.workers.kernel_once`) and put it in your config. With `kern
 `work_scale: 0`, tasks do no work (`small.yaml`). ML1's kernel may run on a GPU
 (`ml1_device: gpu`, with the `gpu` extra).
 
-**The config** (YAML, `config_version: 1`) holds every value above, the planner's model and
+**The config** (YAML, `config_version: 2`) holds every value above, the planner's model and
 decoding, and the fixture's thresholds. Every key is required, and an unknown key is refused.
 Its hash is in `run.json`.
 
@@ -176,6 +176,9 @@ refuses; 128 + the signal's number when a signal stopped it. `validate`: 0 for `
 - **The servers** need tool calling on; for Qwen3, vLLM's `hermes` tool parser. The config sets
   the model and the decoding: temperature 0, a fixed seed, `max_tokens`, `tool_choice:
   required`, thinking off.
+- **`max_tokens` is 2048,** room for the largest legal reply: an executor's 20 dock calls, about
+  800 of Qwen3's tokens. A reply cut off before its last tool call has none and is invalid. The
+  model stops at its last tool call, so the room costs nothing.
 - **Every reply** goes to `model/replies.jsonl`, as the server gave it. Each call's model,
   tokens, wait and service time are in its `ModelCall` event.
 - **run.json's `versions.model`** says what served the models. Per level: each server's models
@@ -216,7 +219,6 @@ the same services.
   Dragon's version.
 
 ```shell
-export PYTHONPATH=$PWD/examples/agentic-impeccable
 dragon python examples/agentic-impeccable/miniapp_impeccable.py run --config CONFIG \
     --planner live --endpoints-file FLEET/endpoints --api-key-file FLEET/api-key \
     --runtime dragon --deadline SECONDS --run-dir RUN
@@ -227,8 +229,9 @@ In a Slurm job, give Dragon the site's transport and network, as for the other e
 
 - **What workers import.** Each task body runs in a worker process. RHAPSODY sends it with
   cloudpickle, and the body, `impeccable.workers.run_tool`, goes by name. So the workers import
-  the `impeccable` package: put the example's folder on `PYTHONPATH` before launching `dragon`;
-  workers inherit the environment. Without it, every task fails with
+  the `impeccable` package. The script puts the example's folder first on `PYTHONPATH` when it
+  starts, keeping any entries already there, and the workers inherit it: the launcher need not
+  set it. Without it, every task would fail with
   `ModuleNotFoundError: No module named 'impeccable'`. The workers also need wfMiniAPI, numpy,
   Flowgentic and cloudpickle, from the run's environment.
 - **Clocks.** A task dates its start and its result on its worker's clock. On the run's node,
@@ -236,12 +239,12 @@ In a Slurm job, give Dragon the site's transport and network, as for the other e
   domains are unavailable. Run on one node for the decision intervals.
 - **Signals.** The run handles SIGINT, SIGTERM and SIGHUP itself, also after the backend starts.
   A run stopped by one is not marked ended.
-- **Ending in time.** Leave room between `--deadline` and any outer time limit. At the deadline
-  the run cuts its targets and shuts the backend down. Busy workers are killed at once and idle
-  ones stopped: usually seconds. Each step of the shutdown has its own deadline, so a slow
-  Dragon makes it a few minutes at worst. An interrupt to the `dragon` launcher tears the
-  runtime down and kills the run, which then has no `ended`; `--skip-complete` sets it aside
-  next time.
+- **Ending in time.** At the deadline the run cuts its targets and shuts the backend down. Busy
+  workers are killed at once and idle ones stopped: usually seconds. Each step of RHAPSODY's
+  shutdown has its own deadline, so it ends in about 200 s at worst, every step at its
+  deadline (RHAPSODY 0.8). An outer time limit must leave at least that much between
+  `--deadline` and its own signal. An interrupt to the `dragon` launcher tears the runtime down
+  and kills the run, which then has no `ended`; `--skip-complete` sets it aside next time.
 
 ## What a run writes
 

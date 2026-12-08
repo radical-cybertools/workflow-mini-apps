@@ -26,7 +26,8 @@ the same, so that a live run and its replay run beside the same services.
 The engine's backend comes from the run's runtime (``make_backend``, recorded in run.json):
 ``concurrent``, threads of the run's process; ``dragon``, RHAPSODY's
 ``DragonNativeExecutionBackend``, worker processes, for a run launched under ``dragon``; its
-workers import this package, so the example's folder must be on their ``PYTHONPATH``.
+workers import this package, so the example's folder must be on their ``PYTHONPATH``
+(``miniapp_impeccable.py`` puts it there).
 
 After the driver, the run shuts the engine down, which ends any task still running (a
 deadline's cut), so the task's ``TaskFailed`` comes before ``RunEnded``, the run's last event;

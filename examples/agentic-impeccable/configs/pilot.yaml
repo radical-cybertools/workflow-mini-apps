@@ -1,5 +1,6 @@
 # The pilot workload: the spec's starting values, frozen by config_version.
-config_version: 1
+# Version 2: max_tokens 2048 (was 512), room for the largest legal reply.
+config_version: 2
 # the run
 seed: 1
 targets: 4
@@ -69,7 +70,9 @@ fx_redock_halfwidth: 0.5
 model: Qwen3-8B
 temperature: 0.0
 planner_seed: 0
-max_tokens: 512
+# The largest legal reply, 20 dock calls of one job, is about 800 of Qwen3's tokens; the model
+# stops at its last tool call, so the room costs nothing.
+max_tokens: 2048
 tool_choice: required
 thinking: false
 max_attempts: 2

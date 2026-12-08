@@ -992,7 +992,7 @@ def _decoding(body):
 DECODING = {
     "temperature": 0.0,
     "seed": 0,
-    "max_tokens": 512,
+    "max_tokens": 2048,
     "tool_choice": "required",
     "chat_template_kwargs": {"enable_thinking": False},
 }
@@ -2309,7 +2309,12 @@ def test_the_tasks_cross_a_process_boundary(tmp_path, monkeypatch):
     example's folder on its PYTHONPATH, each gives back the result ``run_tool`` gives here, with
     nothing on stderr, dated in the worker's process on the driver's clock domain, within the
     worker's lifetime on the driver's monotonic clock. Without that folder no task loads: the
-    workers need it."""
+    workers need it.
+
+    It follows RHAPSODY 0.8.0's private modules: ``_function_pickles.FunctionPickles`` and
+    ``_dragon_native_worker`` (its ``run_task``, ``pack`` and ``DONE``, and the call's 6-tuple and
+    the result's 8-tuple). It skips on a RHAPSODY without them (the ``workflow`` extra allows
+    0.7)."""
     import os
     import pickle
     import subprocess
@@ -2320,8 +2325,10 @@ def test_the_tasks_cross_a_process_boundary(tmp_path, monkeypatch):
     from impeccable.clock import now
     from impeccable.workers import TOOLS, run_tool
     from rhapsody.backends import ConcurrentExecutionBackend
-    from rhapsody.backends.execution import _dragon_native_worker
-    from rhapsody.backends.execution._function_pickles import FunctionPickles
+
+    _dragon_native_worker = pytest.importorskip("rhapsody.backends.execution._dragon_native_worker")
+    pickles_module = pytest.importorskip("rhapsody.backends.execution._function_pickles")
+    FunctionPickles = pickles_module.FunctionPickles
 
     given = {}  # tool -> (uid, function, args, kwargs) of its first task
 

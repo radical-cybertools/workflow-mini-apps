@@ -10,8 +10,9 @@ sleeps that long after the burn, before it dates its readiness.
 
 With the Dragon runtime the body runs in a pool worker, another process: RHAPSODY pickles the
 task's function with cloudpickle, and ``run_tool``, a top-level function, goes by name, so the
-workers import this package (the example's folder on their ``PYTHONPATH``); its input and output
-are plain dicts. Its clock stamps share the driver's clock domain on the driver's node.
+workers import this package (the example's folder on their ``PYTHONPATH``, which
+``miniapp_impeccable.py`` sets); its input and output are plain dicts. Its clock stamps share
+the driver's clock domain on the driver's node.
 
 The kernel (``matMulSimple2D``) multiplies ``np.empty`` matrices, whose leftover values can
 overflow or give NaNs; numpy's warnings about that would go into the job's output, so the burn

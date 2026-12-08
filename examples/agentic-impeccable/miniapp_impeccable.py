@@ -47,8 +47,9 @@ is, and sets an unfinished one aside (`<dir>.cut-<n>`) before running afresh.
 `--runtime` says where the tasks run: `concurrent` (the default), threads of the run's
 process; `dragon`, RHAPSODY's `DragonNativeExecutionBackend`, with the config's `workers` worker
 processes per node. A Dragon run is launched under `dragon` (`dragon python
-miniapp_impeccable.py run ... --runtime dragon`), with this folder on `PYTHONPATH`, since the
-workers import `impeccable` to run the task bodies.
+miniapp_impeccable.py run ... --runtime dragon`). The workers import `impeccable` to run the
+task bodies, so the script puts this folder first on `PYTHONPATH`, which they inherit; the
+launcher need not set it.
 
 Exit status of `run`: 0 when the validator passes and the telemetry is complete (or the run
 had ended already, with `--skip-complete`); else MiniApp's exit hint (3: telemetry incomplete,
@@ -81,6 +82,7 @@ import dataclasses
 import json
 import logging
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -90,6 +92,10 @@ import yaml
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+# The processes the run starts import the package too: under Dragon, the workers that run the
+# task bodies, which inherit this environment. An entry already there stays after this folder.
+_kept = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p and p != str(HERE)]
+os.environ["PYTHONPATH"] = os.pathsep.join([str(HERE), *_kept])
 
 from impeccable.config import Config, load  # noqa: E402 - after the application's path
 from impeccable.metrics import TASK_ACTIONS  # noqa: E402
@@ -185,8 +191,7 @@ def parse(argv=None) -> argparse.Namespace:
         choices=RUNTIMES,
         default="concurrent",
         help="where the tasks run: concurrent, threads of this process (the default), or "
-        "dragon, the config's workers per node under `dragon`, with this folder on PYTHONPATH "
-        "(run.json's runtime)",
+        "dragon, the config's workers per node under `dragon` (run.json's runtime)",
     )
     r.add_argument(
         "--delay",
