@@ -700,10 +700,10 @@ def test_load_run_reads_the_rhapsody_checkpoint(tmp_path):
 def test_the_trace_is_valid(tmp_path):
     run = trace()
     names = {e["event_type"] for e in run.events}
-    assert "impeccable.DecisionRejected" in names  # re-asks are not decisions (F5)
+    assert "impeccable.DecisionRejected" in names  # re-asks are not decisions
     assert run.manifest["outcomes"]["T1"] == "planner_invalid_output"
     jobs = events(run, "EvidenceUsable", logical_task_id="T0/d1/report")
-    assert jobs[0]["outcome"] == "input_required"  # a job's normal end (F2)
+    assert jobs[0]["outcome"] == "input_required"  # a job's normal end
     v = validate_run(write_trace(tmp_path, run))
     assert (v.outcome, v.reasons) == ("valid", [])
 
@@ -725,7 +725,7 @@ def test_bad_traces(tmp_path, mutation, outcome, reason):
     assert v.outcome == outcome and any(reason in r for r in v.reasons), v
 
 
-# One case per rule of the design's "The validator" that the table above does not cover, and
+# One case per rule of the validator that the table above does not cover, and
 # the completeness checks.
 @pytest.mark.parametrize(
     "mutation, outcome, reason",
@@ -947,7 +947,7 @@ def _ended_as(run: Run, target: str, outcome: str, reason: str) -> Run:
 
 @pytest.mark.parametrize("live_t1", ["cancelled", "invalid_output"])
 def test_pair_cut_by_the_replays_own_deadline_is_incomplete(tmp_path, live_t1):
-    """Ruling R2: the replay's own deadline ended T1 before its records ran out, so the pair is
+    """The replay's own deadline ended T1 before its records ran out, so the pair is
     incomplete, with the reason, never valid or invalid. What the cut replay did not do (the
     live run's dock job; the live run's own outcome) is not compared."""
     from impeccable.metrics import OWN_DEADLINE
@@ -962,7 +962,7 @@ def test_pair_cut_by_the_replays_own_deadline_is_incomplete(tmp_path, live_t1):
 
 
 def test_pair_leaves_out_a_task_the_live_run_never_finished(tmp_path):
-    """Ruling R1: the live run's deadline cut T1's dock (a ``TaskFailed``, no result); its replay
+    """The live run's deadline cut T1's dock (a ``TaskFailed``, no result); its replay
     ran that dock to its end, then ended T1 where the live run ended. The live run has no
     evidence to compare it with, so it is no difference: the pair passes, with each run's own
     verdict (``valid, metric unavailable``: the cut dock and the unreported job have no times)."""

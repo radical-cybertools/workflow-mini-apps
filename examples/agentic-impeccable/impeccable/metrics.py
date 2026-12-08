@@ -8,7 +8,7 @@ output}``; a job's ``{"report": {compound: entry}}``), and the config ``run.json
 ``config_path`` (relative to the run directory, or absolute), as run, whose ``config_hash`` is
 the one in ``run.json``.
 
-Logical ids (the design's "Identities"): coordinator decision ``T0/d3``; a ``screen``'s task
+Logical ids: coordinator decision ``T0/d3``; a ``screen``'s task
 ``T0/d3/ml1``; a ``send``'s job ``T0/d3`` and its report ``T0/d3/report``; an executor decision
 ``T0/d3/r1.0`` and its task ``T0/d3/r1.0/task``. A task's or report's id is its evidence id.
 

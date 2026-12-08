@@ -6,7 +6,7 @@ fleet makers of a live run, and what served its models.
         --coordinator-provider P1,P2
 
 The endpoints file holds one OpenAI-compatible base URL per line, one per vLLM server
-(``http://127.0.0.1:<port>/v1``, as the experiment's ``serve.sh`` writes it); blank lines are
+(such as ``http://127.0.0.1:<port>/v1``); blank lines are
 skipped. A key file holds one line, the key. A key is kept out of every ``repr`` and message,
 and sent only as the bearer token of its own service; nothing writes it anywhere. A message
 about a bad line names the line by its number, never by its text.

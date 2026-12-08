@@ -10,11 +10,11 @@ outstanding action), then appends its record to ``decisions.jsonl`` (fsynced) an
 tools ``stop`` and ``report`` commit themselves through the same ``commit``.
 
 The decision record's ``evidence_ids`` and ``obs_hash`` are those of the observation the reply
-answered: the marker the level's fleet listener read from the request (``FleetListener.reply_of``,
-pre-flight point 1), checked against the agent's evidence now. Numbers: a coordinator's ``T0/d<j>``
-counts its committed decisions; an executor's ``<job>/r<r>.<i>`` counts the replies that
-committed a call (``r`` from 1) and the committed calls within one (``i`` from 0), in the order
-the calls are admitted, which is the reply's order (pre-flight F6).
+answered: the marker the level's fleet listener read from the request
+(``FleetListener.reply_of``), checked against the agent's evidence now. Numbers: a
+coordinator's ``T0/d<j>`` counts its committed decisions; an executor's ``<job>/r<r>.<i>``
+counts the replies that committed a call (``r`` from 1) and the committed calls within one
+(``i`` from 0), in the order the calls are admitted, which is the reply's order.
 
 ``EvidenceListener`` is the runtime's listener. It gets a task's ``TaskRecord`` and a ``send``'s
 ``AgentCallRecord`` as they end, before the agent that made the call is told. For a task whose
@@ -328,7 +328,7 @@ class EvidenceListener:
         if info.agent_id == WARMUP:
             self._warmup(record)
             return
-        if record.outcome == "refused":  # a DecisionRejected was emitted at admission (F35)
+        if record.outcome == "refused":  # a DecisionRejected was emitted at admission
             return
         rec = ctx.records.get(info.key)
         if rec is None:

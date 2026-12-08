@@ -1,7 +1,7 @@
 """A fake OpenAI-compatible model server for the agentic-impeccable tests: the live planner's
 path (``--planner live``, Flowgentic's ``HTTPTransport``) runs in CI against it.
 
-It answers each chat completion from a recorded fixture run (pre-flight F28): the reply's tool
+It answers each chat completion from a recorded fixture run: the reply's tool
 calls are the calls the fixture run committed for the observation the request shows, found by
 the latest observation's marker (its agent and ``obs`` hash). So a live run of the same config
 and targets repeats the fixture's decisions. A warm-up call gets its level's fixed call. A

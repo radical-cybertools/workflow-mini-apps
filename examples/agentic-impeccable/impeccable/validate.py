@@ -2,7 +2,7 @@
 
 Outcomes, by precedence: ``incomplete`` (a file, ``run.json``'s ``ended``, or an event a complete
 run must have is missing, or an event lacks a field every event needs) beats ``invalid`` (a
-rule of the design's "The validator" is broken) beats ``valid, metric unavailable`` (a
+rule is broken) beats ``valid, metric unavailable`` (a
 metric's inputs are missing or on different clock domains) beats ``valid``. Every reason found
 is listed. Each rule has its own reason text, the constants below; details follow it after a
 colon. What a run directory and its events must carry is in ``metrics``."""
@@ -34,11 +34,11 @@ from .workers import _hash as input_hash_of
 Outcome = Literal["valid", "valid, metric unavailable", "incomplete", "invalid"]
 PASSING = ("valid", "valid, metric unavailable")  # the verdicts a run or a pair passes with
 
-# One reason per rule of the design's "The validator"
+# One reason per rule the validator checks
 LINK = "does not link to exactly one committed decision of its own target and agent"
 ONCE = "decision committed more than once"
 UNRECORDED = "decision committed without a record in decisions.jsonl"
-IDS = "decision id does not count committed decisions in order"  # pre-flight F6
+IDS = "decision id does not count committed decisions in order"
 EVIDENCE_TARGET = "evidence belongs to another target"
 EVIDENCE_AGENT = "evidence belongs to another agent"
 EVIDENCE_LATE = "committed before its evidence was usable"

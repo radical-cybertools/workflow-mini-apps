@@ -264,9 +264,9 @@ def _er3_section(entries: list["Entry"], runs: list[dict]) -> list[str]:
         "towards the shares, an excluded run's too, as it held the reservation all the same; a "
         "run given twice counts once.",
         "",
-        "The model service's start-up (the server loading its model) is in no run's window: "
-        "the experiment records it per block, in its `block.json`, and reports its resource "
-        "time; analyze does not read it.",
+        "The model service's start-up (a server loading its model) is in no run's window: "
+        "the service is started before the runs that use it, and whoever starts it records "
+        "that start-up and its resource time; analyze does not read it.",
         "",
     ]
     groups: dict[tuple, list[Entry]] = {}

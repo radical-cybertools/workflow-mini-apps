@@ -288,7 +288,7 @@ def _write_config(cfg: Config, path: Path) -> None:
 def _configure_otel(directory, run_id: str):
     """Flowgentic's OpenTelemetry export into ``directory``, and over OTLP/HTTP to the
     environment's collector or ``localhost:4318`` (the module's docstring), every agent sampled
-    (pre-flight F15); once per process, as Flowgentic allows."""
+    (``sample=1.0``: no agent's spans are dropped); once per process, as Flowgentic allows."""
     global _otel
     if _otel is not None:
         log.warning("OpenTelemetry is configured once per process: no export for this run")

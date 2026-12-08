@@ -610,7 +610,7 @@ def test_model_columns_from_the_decisions_model_call(tmp_path):
 
 
 def test_a_decision_is_linked_to_its_model_call_by_its_evidence(tmp_path):
-    """W2: by agent, attempt and evidence ids; by time alone only where the call carries no
+    """By agent, attempt and evidence ids; by time alone only where the call carries no
     evidence ids, and then said so (``model_link``)."""
     rows = analyze.decision_table([entry(live_run(tmp_path))])
     stop = one(rows, decision_id="T0/d2")  # 195, on its evidence; not the later 198
@@ -632,7 +632,7 @@ def test_a_decision_is_linked_to_its_model_call_by_its_evidence(tmp_path):
 
 
 def test_model_call_coverage(tmp_path):
-    """W2: the decisions of a live level that have their model call, in runs.csv and the
+    """The decisions of a live level that have their model call, in runs.csv and the
     report's coverage, with how many were linked by time alone; none for a fixture run."""
     (row,) = analyze.run_table([entry(live_run(tmp_path))])
     assert row["coverage_model_call"] == pytest.approx(5 / 6)
@@ -912,7 +912,7 @@ def test_figures_leave_out_a_replay_whose_pair_failed(tmp_path):
 
 
 def test_barrier_wait_once_per_reply():
-    """I1: one value per reply, on the reply's first decision; the reply's other decisions
+    """One value per reply, on the reply's first decision; the reply's other decisions
     leave it empty, in decisions.csv as in metrics.csv."""
     e = entry(hand_run_with_reply_2_of_two_calls())
     rows = {r["decision_id"]: r for r in analyze.decision_table([e])}
@@ -942,7 +942,7 @@ def test_edec1_from_the_latest_evidence_not_the_last_listed():
 
 
 def test_ew1_ends_at_a_started_task_that_was_cut():
-    """W1: EW1 ends at the last task end: a task's ResultReady, or its TaskFailed when it had a
+    """EW1 ends at the last task end: a task's ResultReady, or its TaskFailed when it had a
     WorkerStarted (started, then cut or failed). A task with no WorkerStarted (every cut task
     in today's trace) does not move it."""
     (row,) = analyze.run_table([entry(hand_run_with_failed_tasks())])
@@ -952,7 +952,7 @@ def test_ew1_ends_at_a_started_task_that_was_cut():
 
 
 def test_report_says_which_task_ends_ew1_cannot_see():
-    """W1: the report's EW1 note states the limitation: the trace records no start for a task
+    """The report's EW1 note states the limitation: the trace records no start for a task
     cut, cancelled or failed while running, so such a task does not end EW1, and a run cut by
     its own deadline can have an EW1 shorter than its workers were busy."""
     report = analyze.report([entry(hand_run())])
@@ -963,7 +963,7 @@ def test_report_says_which_task_ends_ew1_cannot_see():
 
 
 def test_task_ends_counted_by_reason():
-    """M8: runs.csv tells a failure from a cancellation and from a cut by the run's deadline;
+    """runs.csv tells a failure from a cancellation and from a cut by the run's deadline;
     a send's TaskFailed is not a task's."""
     (row,) = analyze.run_table([entry(hand_run_with_failed_tasks())])
     counts = {k: row[k] for k in measures.TASK_ENDS}
@@ -993,7 +993,7 @@ def test_a_replay_without_its_live_run_is_included_and_said_so():
 
 
 def test_a_run_given_twice_counts_once():
-    """M4: the same run_id given again (the same directory, or a copy) is listed and excluded
+    """The same run_id given again (the same directory, or a copy) is listed and excluded
     as a repeat; the first is kept, and ER3 charges its window once, not half of it twice."""
     a = windowed("a", 0, 2, alloc())
     again = windowed("a", 0, 2, alloc())
@@ -1060,11 +1060,11 @@ def warmed_up(tmp_path, reference=True):
 
 
 def test_warm_up_reported_apart(tmp_path):
-    """M1: each run's warm-up from its own warmup.json (the wait for its reference MCP server,
+    """Each run's warm-up from its own warmup.json (the wait for its reference MCP server,
     seconds; tasks: how many, first submission to last end) and its warm-up model calls (how
     many, wait plus service), in runs.csv and the report; the report says that the window and
     the warm-up hold the wait for the reference MCP server, the same in every mode, and that the
-    model service's start-up is the experiment's, per block."""
+    model service's start-up is in no run's window."""
     (row,) = analyze.run_table([entry(warmed_up(tmp_path))])
     assert row["warmup_reference_s"] == pytest.approx(0.625)
     assert (row["warmup_tasks"], row["warmup_tasks_s"]) == (2, pytest.approx(0.75))
@@ -1078,8 +1078,9 @@ def test_warm_up_reported_apart(tmp_path):
     for said in (window, warm):
         assert "the wait for the run's reference MCP server" in said
         assert "the same in every mode" in said
-    assert "block.json" in er3 and "the run's own warm-up" in er3
-    assert "Only a run with `ended` has a window" in er3  # M5
+    assert "The model service's start-up (a server loading its model) is in no run's window" in er3
+    assert "the run's own warm-up" in er3
+    assert "Only a run with `ended` has a window" in er3
     (bare,) = analyze.run_table([entry(hand_run())])
     assert bare["warmup_tasks"] is None and "warm-up: no warmup.json" in bare["unavailable"]
     assert bare["warmup_reference_s"] is None
@@ -1094,7 +1095,7 @@ def test_a_warm_up_without_its_reference_record(tmp_path):
 
 
 def test_metrics_csv_gives_a_rows_numbers_in_one_form(tmp_path):
-    """M9: median, p95, min and max of a row are written alike (A8's 3 iterations: 3.0
+    """Median, p95, min and max of a row are written alike (A8's 3 iterations: 3.0
     everywhere, not 3.0 and 3)."""
     out = tmp_path / "d"
     analyze.write([entry(hand_run())], out)
@@ -1107,7 +1108,7 @@ def test_metrics_csv_gives_a_rows_numbers_in_one_form(tmp_path):
 
 
 def test_timeline_leaves_out_decisions_it_has_no_lane_for(tmp_path, caplog):
-    """M7: a decision whose action the timeline has no lane for is left out of the figure and
+    """A decision whose action the timeline has no lane for is left out of the figure and
     its CSV, and a warning says how many and which actions."""
     from impeccable import plot
 

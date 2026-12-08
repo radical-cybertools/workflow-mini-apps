@@ -1,4 +1,4 @@
-"""The probe: the spec's controlled check of the live models, and the block's warm-up of them.
+"""The probe: a controlled check of the live models, which also warms them up before runs.
 
     probe --config C --endpoints-file F --api-key-file K [--repeats 5] [--out DIR]
 

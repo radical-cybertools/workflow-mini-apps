@@ -148,7 +148,7 @@ async def warmup(ctx: RunContext, agents, deadline_at: float | None, reference) 
                 return "ok"
             except TimeoutError:
                 said = f"timed out: no reply {until}"
-            except Exception as exc:  # its purpose is latency, not validity (point 6)
+            except Exception as exc:  # its purpose is latency, not validity
                 said = f"{type(exc).__name__}: {exc}"
         log.warning("the %s fleet's warm-up call: %s", level, said)
         return said

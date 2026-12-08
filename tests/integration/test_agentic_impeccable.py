@@ -1260,7 +1260,7 @@ def test_fixture_end_to_end(tmp_path):
 @needs_flowgentic
 def test_small_targets_all_reach_a_lead(tmp_path):
     """small.yaml's seed: all four targets reach a confirmed lead with the fixture, target 0
-    with a borderline re-dock (pre-flight F29)."""
+    with a borderline re-dock."""
     from miniapp_impeccable import main
 
     run_dir = tmp_path / "run"
@@ -1290,7 +1290,7 @@ def test_bad_replies_end_one_target(tmp_path):
 
 @needs_flowgentic
 def test_executor_without_budget_reports(tmp_path):
-    """A dock job whose budget runs out after six docks reports what it has (pre-flight F32);
+    """A dock job whose budget runs out after six docks reports what it has;
     then nothing is allowed and the target ends budget_exhausted without another model call."""
     from impeccable.metrics import send_compounds
 
@@ -1600,7 +1600,7 @@ def _alive(pid: int) -> bool:
 @needs_flowgentic
 def test_the_reference_server_dies_with_its_run(tmp_path):
     """The reference MCP server exits when the process that launched it dies, by SIGKILL too
-    (the block runner's ``timeout --kill-after``), so that it does not outlive its run on the
+    (as an outer ``timeout --kill-after`` sends), so that it does not outlive its run on the
     node where the next run is measured: it checks its parent about every second."""
     import os
     import signal
@@ -1689,7 +1689,7 @@ def send_record(outcome, text=None):
 
 def test_a_cancelled_send_is_cancelled_not_an_executor_failure(tmp_path):
     """A ``send`` stopped from outside (Flowgentic's ``canceled``, with no reply) is a
-    ``TaskFailed`` with ``reason="cancelled"`` (F35) for the job, and its outcome is spelled
+    ``TaskFailed`` with ``reason="cancelled"`` for the job, and its outcome is spelled
     ``cancelled`` too, as a task's is: one word in the trace. The target's outcome is left to
     whoever ended it."""
     from impeccable.commit import EvidenceListener
@@ -2063,7 +2063,7 @@ def test_replay_pair_valid(tmp_path, capsys):
 def test_delay_holds_only_its_target(tmp_path):
     """``--delay TOOL:TARGET:SECONDS`` holds that tool's tasks of one target: the delayed target
     ends last, in the live run as in its replay delayed on the other target. The delay is in the
-    task's ``work``, which its hash leaves out, so the pair is valid (F10); run.json records
+    task's ``work``, which its hash leaves out, so the pair is valid; run.json records
     it."""
     from impeccable.metrics import load_run
     from impeccable.validate import validate_pair
@@ -2145,7 +2145,7 @@ def test_deadline_outcome(tmp_path, cut_live):
     ``ended``), valid. T0's dock job is in flight at the deadline (its docks held by a delay):
     the job is a ``TaskFailed`` (``cancelled``, ``reason="deadline"``) and no report; T1, never
     admitted, makes no decision; each ``TargetEnded`` says the run's own deadline ended it. The
-    replay ends each target where the live run ended it, ``deadline`` (ruling R1), with that
+    replay ends each target where the live run ended it, ``deadline``, with that
     reason, and the pair passes."""
     from impeccable.metrics import LIVE_ENDED, OWN_DEADLINE, load_run
     from impeccable.run import PASSING
@@ -2203,8 +2203,8 @@ def stopped_while_docking(script, run_dir, sig) -> tuple[int, str]:
 @needs_flowgentic
 @pytest.mark.parametrize("signame", ["SIGINT", "SIGTERM"])
 def test_an_interrupted_run_has_not_ended(tmp_path, signame):
-    """A run stopped from outside is not finished: SIGINT (what the block runner sends at its
-    limit) or SIGTERM while T0's docks run makes the run cancel its targets (T0 ends
+    """A run stopped from outside is not finished: SIGINT (what an outer time limit may
+    send) or SIGTERM while T0's docks run makes the run cancel its targets (T0 ends
     ``interrupted``; T1, waiting for admission, never starts), shut the engine and the telemetry
     down, keep what it wrote, and exit 128 + the signal's number without marking run.json
     ``ended``. AsyncFlow's engine takes SIGTERM too, so Python's default (end the process at
@@ -2435,7 +2435,7 @@ def test_a_cut_run_ends_with_run_ended(cut_live):
 @needs_flowgentic
 @pytest.mark.parametrize("how", ["coordinator_invalid", "executor_invalid", "worker_failed"])
 def test_replay_ends_a_target_where_its_live_run_ended(tmp_path, monkeypatch, how):
-    """Ruling R1: a live target that ended without a final decision (its coordinator's or its
+    """A live target that ended without a final decision (its coordinator's or its
     executor's replies stayed invalid; a worker failed) ends the same way in the replay once its
     agent has used every recorded decision, with the reason "replay: live ended here (...)",
     not as a mismatch; the pair passes."""
@@ -2468,7 +2468,7 @@ def test_replay_ends_a_target_where_its_live_run_ended(tmp_path, monkeypatch, ho
 
 @needs_flowgentic
 def test_a_replay_cut_by_its_own_deadline_is_incomplete(tmp_path, capsys):
-    """Ruling R2: a replay whose own ``--deadline`` fires before its targets' records ran out
+    """A replay whose own ``--deadline`` fires before its targets' records ran out
     ends them ``deadline``; the replay is a valid run, but the pair is ``incomplete`` with the
     reason "replay cut by its own deadline", never valid or invalid, and what the cut replay
     did not do is not compared."""
@@ -2531,7 +2531,7 @@ def test_run_refuses_bad_options_before_anything_runs(tmp_path, capsys):
     """``run`` refuses, with exit status 2 and the reason, before it writes anything: an
     allocation file that is missing, not JSON or without its keys; a delay that is not
     ``TOOL:TARGET:SECONDS``, names no task tool or no target of the run; no ``--config`` nor
-    ``--replay``; ``--replay`` with an option the recorded run fixes (F19); the replay of a run
+    ``--replay``; ``--replay`` with an option the recorded run fixes; the replay of a run
     that has not ended. And the live planner's options: ``--planner live`` without the
     endpoints or key file, or with one that is missing, empty or not a list of URLs; those files
     with another planner or a replay; an OpenRouter coordinator without its model, key file or
@@ -2708,7 +2708,7 @@ def test_analyze_reruns_the_validator_and_leaves_out_what_fails(tmp_path):
 def test_analyze_counts_a_run_given_twice_once(tmp_path):
     """The same run directory given twice: the second is a repeat, listed and left out. The
     run's warm-up is reported apart, from its own warmup.json: one task per task tool, and the
-    report says where the model service's start-up is recorded."""
+    report says that the model service's start-up is in no run's window."""
     from miniapp_impeccable import main
 
     live = fixture_run(tmp_path / "live", targets=1)
@@ -2720,7 +2720,7 @@ def test_analyze_counts_a_run_given_twice_once(tmp_path):
     assert first["warmup_tasks"] == "5" and float(first["warmup_tasks_s"]) > 0
     assert first["warmup_model_calls"] == "2" and first["coverage_model_call"] == ""
     assert len({r["run_id"] for r in read_rows(out / "decisions.csv")}) == 1
-    assert "block.json" in (out / "report.md").read_text()
+    assert "The model service's start-up" in (out / "report.md").read_text()
 
 
 @needs_flowgentic
@@ -2760,8 +2760,7 @@ def test_plot_refuses_a_directory_without_tables(tmp_path, capsys):
 
 @pytest.fixture(scope="module")
 def fixture_decisions(tmp_path_factory):
-    """The decisions of a two-target fixture run of small.yaml: what the fake server answers
-    (pre-flight F28)."""
+    """The decisions of a two-target fixture run of small.yaml: what the fake server answers."""
     import dataclasses
 
     from impeccable.decisions import DecisionLog
@@ -2779,7 +2778,7 @@ def fake_openai(tmp_path_factory, fixture_decisions):
 
 
 def live_argv(run_dir, server, *options, config=SMALL_PATH):
-    """``run --planner live`` as the block runner gives it: the files last."""
+    """``run --planner live``, the files last."""
     return [
         "run",
         "--config",
@@ -2859,7 +2858,7 @@ def test_live_path_against_fake_server(tmp_path, fake_openai, fixture_decisions)
 
 @needs_flowgentic
 def test_analyze_links_every_live_decision_exactly(tmp_path, fake_openai):
-    """W2: in a live run, ``analyze`` finds each decision's model call by its agent, attempt and
+    """In a live run, ``analyze`` finds each decision's model call by its agent, attempt and
     evidence ids, none by the time window, and the model-call coverage is complete."""
     from miniapp_impeccable import main
 
@@ -2877,7 +2876,7 @@ def test_analyze_links_every_live_decision_exactly(tmp_path, fake_openai):
 def test_service_failure_outcome(tmp_path, fake_openai):
     """A model service that fails every call of T0 (500: transient) ends T0
     ``planner_service_failed`` once small.yaml's outage (``outage_s`` 2) has passed, and T1
-    goes on to its lead; the run is valid (F14; Task 8's outcome, end to end)."""
+    goes on to its lead; the run is valid, end to end."""
     from miniapp_impeccable import main
 
     assert SMALL.outage_s == 2
@@ -3053,8 +3052,8 @@ def test_compound_info_through_the_reference_service(tmp_path, fixture_decisions
 
 def test_compound_info_never_leaks_true_dg():
     """The reference data never gives the true ΔG: no key names it, no value equals it, and the
-    similar compounds' range is never centred on it closer than a quarter of its half-width
-    (F33). The same compound and seed give the same data; an id outside the library is
+    similar compounds' range is never centred on it closer than a quarter of its half-width.
+    The same compound and seed give the same data; an id outside the library is
     refused."""
     from impeccable.chem import compound_id, true_dg
     from impeccable.mcp_server import compound_info_value

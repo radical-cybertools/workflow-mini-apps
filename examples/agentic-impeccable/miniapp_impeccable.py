@@ -60,14 +60,14 @@ files, whatever the runs' verdicts; 2 when they refuse (a RUN that is not a dire
 tables, no matplotlib, or no such run to draw). Of `probe`: 0 when every call got a reply, 1
 otherwise, 2 when it refuses.
 
-The fixture planner (`--planner fixture`) answers both levels with the design's rules, on a
+The fixture planner (`--planner fixture`) answers both levels with a fixed rule each, on a
 laptop, with no model. The live planner (`--planner live`) asks models over the OpenAI API:
 vLLM servers, one base URL per line of `--endpoints-file`, with the key in `--api-key-file`,
 both required; with `--coordinator openrouter`, the coordinator asks OpenRouter instead
 (`--coordinator-model`, `--coordinator-key-file`, `--coordinator-provider`, all required: the
 providers, comma-separated, are pinned in order, with no fallback). These options are refused
 with any other planner and with `--replay`. The keys are read from their files and written
-nowhere (`impeccable/live.py`). `probe` sends the models the spec's controlled check (two
+nowhere (`impeccable/live.py`). `probe` sends the models a controlled check (two
 observations per level that differ in the evidence) and records every reply in
 `DIR/probe.json` (`impeccable/probe.py`).
 
@@ -102,7 +102,7 @@ from impeccable.metrics import TASK_ACTIONS  # noqa: E402
 
 # --allocation-file's keys, each null or of this type
 ALLOCATION = {"cpus": int, "gpus": int, "gpu_name": str, "node": str, "job_id": str}
-# the options a replay takes from the run it replays, which it refuses (F19)
+# the options a replay takes from the run it replays: refused with --replay
 FIXED_BY_REPLAY = ("config", "planner", "seed", "targets")
 
 
@@ -329,7 +329,7 @@ def parse_delay(text: str, cfg: Config) -> dict:
 
 def _mode_and_config(args: argparse.Namespace) -> tuple[str, Config]:
     """The run's mode and config: a replay's is its recorded run's, which fixes the options
-    ``FIXED_BY_REPLAY`` (F19); else the config file's, with ``--targets`` and ``--seed``."""
+    ``FIXED_BY_REPLAY``; else the config file's, with ``--targets`` and ``--seed``."""
     from impeccable.run import recorded_config
 
     if args.replay is not None:

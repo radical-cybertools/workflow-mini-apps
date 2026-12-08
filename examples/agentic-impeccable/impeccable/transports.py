@@ -2,7 +2,8 @@
 
 The agents, tools, ``trim`` and hooks are the same in every mode; only the transports differ:
 
-- **fixture** (``FixtureTransport``): the design's rules, from the agent's state, deterministic.
+- **fixture** (``FixtureTransport``): a fixed rule per level, from the agent's state,
+  deterministic.
 - **live** (``HTTPTransport``): a vLLM server per endpoint (``live_fleet``), or OpenRouter for
   the coordinator (``openrouter_fleet``), with the decoding of ``decoding(cfg)``.
 - **replay** (``ReplayTransport``): the decisions a live run committed, agent by agent, after
@@ -42,7 +43,7 @@ level's fixed call (``WARMUP_CALLS``) without a lookup, a reply number or a reco
 transport sends it to the model as any call. It is validated as any call; the listener records
 its attempts as actor ``warmup`` with no target, and keeps no reply order for it.
 
-**Logical ordinals** (pre-flight F6). An executor's reply number ``r`` counts only replies that
+**Logical ordinals.** An executor's reply number ``r`` counts only replies that
 committed a call, and ``index`` only committed calls in the reply; a coordinator's decision ``j``
 counts its committed decisions. Replay keys by them: each agent's committing replies in order,
 each with only its committed calls. Tool-call ids are ``call_<agent>_<reply>_<index>``: the
@@ -100,7 +101,7 @@ class ReplayMismatch(Exception):
         self.agent, self.what = agent, what
 
 
-# The live outcomes a target can end with after its agents' last committed decision (ruling R1)
+# The live outcomes a target can end with after its agents' last committed decision
 LIVE_ENDS = (
     "planner_invalid_output",
     "planner_service_failed",
@@ -113,7 +114,7 @@ LIVE_ENDS = (
 class LiveEnded(TargetEnd):
     """The replay used every recorded decision of an agent whose live run ended the target with
     ``outcome``, one of ``LIVE_ENDS``, without a final decision: the replay ends it there with
-    the same outcome (ruling R1). Its message is the outcome, as ``TargetEnd``'s is."""
+    the same outcome. Its message is the outcome, as ``TargetEnd``'s is."""
 
     def __init__(self, agent: str, outcome: str):
         super().__init__(outcome)

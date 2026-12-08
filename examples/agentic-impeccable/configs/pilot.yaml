@@ -1,4 +1,4 @@
-# The pilot workload: the spec's starting values, frozen by config_version.
+# The pilot workload: the starting values, frozen by config_version.
 # Version 2: max_tokens 2048 (was 512), room for the largest legal reply.
 config_version: 2
 # the run
@@ -8,7 +8,8 @@ admit: 4
 work_scale: 1
 kernel: matMulSimple2D
 kernel_size: 256
-# Placeholder. The experiment's own config carries the value calibrated on rust.
+# Placeholder: time one repetition on your machine (impeccable.workers.kernel_once) and
+# put that value in your config.
 kernel_s_per_rep: 0.01
 workers: 8
 executor_slots: 8
