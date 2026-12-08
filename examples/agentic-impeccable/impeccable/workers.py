@@ -5,7 +5,8 @@ value, and dates its own start and readiness.
 A ``TaskInput`` is a plain dict, so it travels as a task argument. ``input_hash`` covers the
 scientific input only (target seed, compound or batch, tool, args, k, rounds_done, params, parents);
 ``work`` is how much compute to burn and stays outside it, so a delayed or rescaled run of the same
-call has the same hash."""
+call has the same hash. A delayed call (``run --delay``) carries ``work["delay_s"]``: the body
+sleeps that long after the burn, before it dates its readiness."""
 
 import time
 from types import SimpleNamespace
@@ -136,6 +137,9 @@ def run_tool(inp: TaskInput) -> dict:
         raise ValueError("input hash mismatch")
     value = _value(inp)
     _burn(inp["work"])
+    delay = inp["work"].get("delay_s", 0)
+    if delay > 0:  # run --delay: held, for testing; outside the input hash
+        time.sleep(delay)
     return {
         "value": value,
         "started": started,

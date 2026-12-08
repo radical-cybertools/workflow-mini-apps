@@ -32,8 +32,10 @@ class Replies:
 class RunContext:
     """What both hooks, the tools and the driver share in one run: the config, the run
     directory, ``emit`` (``Emitter.emit``), the decision log, the targets' and jobs' states, the
-    executors' run ids (``registry``), the fleets' listeners by level, and what the hooks keep
-    between calls."""
+    executors' run ids (``registry``), the fleets' listeners by level, what the hooks keep
+    between calls, the run's delay (``{"tool", "target", "seconds"}`` or None: that tool's
+    tasks of that target sleep in their body), why each target ended where the trace must say
+    (``TargetEnded``'s ``reason``), and the jobs whose ``send`` has ended."""
 
     cfg: Config
     run_dir: Path
@@ -48,13 +50,18 @@ class RunContext:
     reports: dict[str, dict] = field(default_factory=dict)  # job id -> its report
     replies: dict[str, Replies] = field(default_factory=dict)  # job id -> its numbering
     warmup: list[dict] = field(default_factory=list)  # the warm-up tasks' records
+    delay: dict | None = None
+    reasons: dict[str, str] = field(default_factory=dict)  # target -> why it ended there
+    ended_jobs: set[str] = field(default_factory=set)  # jobs whose send has ended
 
     @classmethod
-    def create(cls, cfg: Config, run_dir: Path, emit: Callable[..., Any]) -> "RunContext":
+    def create(
+        cls, cfg: Config, run_dir: Path, emit: Callable[..., Any], delay: dict | None = None
+    ) -> "RunContext":
         path = run_dir / "decisions.jsonl"
         path.touch()
         targets = {f"T{t}": TargetState(t, target_seed(cfg, t), cfg) for t in range(cfg.targets)}
-        return cls(cfg, run_dir, emit, DecisionLog(path), targets)
+        return cls(cfg, run_dir, emit, DecisionLog(path), targets, delay=delay)
 
     def lookup(self, agent: str) -> TargetState | JobState:
         """An agent's state by its logical id: a target (``T0``) or a job (``T0/d3``)."""
@@ -74,12 +81,17 @@ class RunContext:
 
     def prepared(self, agent_id: str, tool: str, args: dict) -> TaskInput | None:
         """A task call's input, for its tool's ``prepare``; None when it cannot be built, and
-        then admission refuses the call."""
+        then admission refuses the call. A call the run's delay names holds its body (its
+        ``work``'s ``delay_s``); a warm-up task never does."""
         try:
             if agent_id == WARMUP:
                 return warmup_input(self.cfg, tool)
             _, target, job = self.who(agent_id)
-            return task_input(self.cfg, target, job, tool, args)
+            inp = task_input(self.cfg, target, job, tool, args)
+            d = self.delay
+            if d is not None and (d["tool"], d["target"]) == (tool, f"T{target.t}"):
+                inp["work"] = {**inp["work"], "delay_s": d["seconds"]}
+            return inp
         except (KeyError, Refused, TypeError, ValueError) as exc:
             log.warning(
                 "no input for %s's %s %s: %s: %s", agent_id, tool, args, type(exc).__name__, exc

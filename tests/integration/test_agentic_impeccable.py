@@ -1609,3 +1609,352 @@ def test_warmup_task_failures_are_logged(tmp_path, monkeypatch, caplog):
     assert len(warned) == len(agents.TASKS) and all("cold node" in r.getMessage() for r in warned)
     tasks = json.loads((run_dir / "warmup.json").read_text())["tasks"]
     assert [t["outcome"] for t in tasks] == ["error"] * len(agents.TASKS)
+
+
+# ---- replays, pairs, admission limits, delays and deadlines, through the script
+
+# A send in flight at the deadline: T0's docks are held HELD's seconds, and the run's deadline
+# passes CUT_AT seconds after its start, well after T0's dock job started (about 0.6 s on a
+# laptop) and well before its docks end. The engine's shutdown waits for the held threads, so
+# such a run takes about 5 s.
+HELD, CUT_AT = "dock:T0:4", 2.5
+
+
+def _options(run_dir, admit, delay, deadline) -> list[str]:
+    argv = ["--run-dir", str(run_dir)]
+    for flag, value in (("--admit", admit), ("--delay", delay), ("--deadline", deadline)):
+        if value is not None:
+            argv += [flag, str(value)]
+    return argv
+
+
+def fixture_run(run_dir, *, targets, admit=None, delay=None, deadline=None, extra=()):
+    """A fixture run of small.yaml with ``targets`` targets through the script's ``run``, which
+    exits 0; its directory."""
+    from miniapp_impeccable import main
+
+    argv = ["run", "--config", SMALL_PATH, "--planner", "fixture", "--targets", str(targets)]
+    assert main([*argv, *_options(run_dir, admit, delay, deadline), *extra]) == 0
+    return run_dir
+
+
+def replay_run(run_dir, live, *, admit=None, delay=None, deadline=None):
+    """A replay of the run ``live`` through the script's ``run --replay``, which exits 0; its
+    directory."""
+    from miniapp_impeccable import main
+
+    assert main(["run", "--replay", str(live), *_options(run_dir, admit, delay, deadline)]) == 0
+    return run_dir
+
+
+def target_ended(run_dir) -> list[dict]:
+    from impeccable.metrics import load_run
+
+    return events_named(load_run(run_dir), "TargetEnded")
+
+
+def edited_copy(live, **changes):
+    """A copy of the run ``live`` whose recorded config has ``changes`` (run.json's ``seed`` and
+    ``config_hash`` follow): a live run that did not happen so."""
+    import dataclasses
+    import shutil
+
+    import yaml
+    from impeccable.config import config_hash
+    from impeccable.manifest import read_run_json, write_run_json
+
+    copy = live.parent / f"{live.name}.edited"
+    shutil.copytree(live, copy)
+    cfg = dataclasses.replace(load(copy / "config.yaml"), **changes)
+    (copy / "config.yaml").write_text(yaml.safe_dump(dataclasses.asdict(cfg), sort_keys=False))
+    manifest = read_run_json(copy / "run.json")
+    manifest.update(seed=cfg.seed, config_hash=config_hash(cfg))
+    write_run_json(copy / "run.json", manifest)
+    return copy
+
+
+def cut(run_dir, *, keep_decisions):
+    """``run_dir`` as a run cut short (a preempted job) leaves it: its first ``keep_decisions``
+    decisions, and run.json without ``ended``."""
+    from impeccable.manifest import read_run_json, write_run_json
+
+    path = run_dir / "decisions.jsonl"
+    path.write_text("".join(path.read_text().splitlines(keepends=True)[:keep_decisions]))
+    manifest = read_run_json(run_dir / "run.json")
+    del manifest["ended"]
+    write_run_json(run_dir / "run.json", manifest)
+
+
+def verdict_of(capsys, *dirs):
+    """``validate DIR [REPLAY]`` through the script: its exit status and the JSON it printed."""
+    from miniapp_impeccable import main
+
+    capsys.readouterr()
+    code = main(["validate", *map(str, dirs)])
+    return code, json.loads(capsys.readouterr().out)
+
+
+@needs_flowgentic
+def test_replay_pair_valid(tmp_path, capsys):
+    """A live run of two targets and its replay (``run --replay``) with one target admitted at a
+    time: a valid pair. The replay takes the recorded config, names the live run by its id and
+    shares its pair id; ``validate`` prints its verdict as one JSON object and exits 0."""
+    from impeccable.validate import validate_pair
+
+    live = fixture_run(tmp_path / "live", targets=2, admit=2)
+    rep = replay_run(tmp_path / "rep", live, admit=1)
+    assert validate_pair(live, rep).outcome == "valid"
+    first, second = (json.loads((d / "run.json").read_text()) for d in (live, rep))
+    assert second["replay_of"] == first["run_id"] and second["pair_id"] == first["pair_id"]
+    assert (second["mode"], second["admit"], first["admit"]) == ("replay", 1, 2)
+    assert second["outcomes"] == first["outcomes"]
+    assert verdict_of(capsys, live, rep) == (0, {"outcome": "valid", "reasons": []})
+    assert verdict_of(capsys, rep) == (0, {"outcome": "valid", "reasons": []})
+
+
+@needs_flowgentic
+def test_delay_holds_only_its_target(tmp_path):
+    """``--delay TOOL:TARGET:SECONDS`` holds that tool's tasks of one target: the delayed target
+    ends last, in the live run as in its replay delayed on the other target. The delay is in the
+    task's ``work``, which its hash leaves out, so the pair is valid (F10); run.json records
+    it."""
+    from impeccable.metrics import load_run
+    from impeccable.validate import validate_pair
+
+    live = fixture_run(tmp_path / "live", targets=2, admit=2, delay="esmacs_cg:T0:0.5")
+    rep = replay_run(tmp_path / "rep", live, admit=2, delay="esmacs_cg:T1:0.5")
+
+    def ends(run_dir):
+        return [e["target"] for e in sorted(target_ended(run_dir), key=lambda e: e["t_mono_ns"])]
+
+    assert ends(live) == ["T1", "T0"] and ends(rep) == ["T0", "T1"]
+    v = validate_pair(live, rep)
+    assert v.outcome == "valid", v.reasons
+    run = load_run(live)
+    assert run.manifest["delay"] == {"tool": "esmacs_cg", "target": "T0", "seconds": 0.5}
+    inputs = {lid: res["input"] for lid, res in run.results.items() if "input" in res}
+    held = {lid for lid, inp in inputs.items() if inp["work"].get("delay_s")}
+    cg = {lid for lid, inp in inputs.items() if inp["tool"] == "esmacs_cg"}
+    assert held == {lid for lid in cg if lid.startswith("T0/")} and held
+    assert {inputs[lid]["work"]["delay_s"] for lid in held} == {0.5}
+
+
+@needs_flowgentic
+def test_replay_mismatch_invalidates(tmp_path, capsys):
+    """A replay of a live run whose recorded seed was changed after it ran sees other evidence:
+    its target ends ``replay_mismatch`` and the pair is invalid (``validate`` exits 1)."""
+    from impeccable.metrics import load_run
+    from impeccable.validate import validate_pair
+
+    live = fixture_run(tmp_path / "live", targets=1)
+    rep = replay_run(tmp_path / "rep", edited_copy(live, seed=2))
+    assert load_run(rep).manifest["outcomes"]["T0"] == "replay_mismatch"
+    assert validate_pair(live, rep).outcome == "invalid"
+    code, said = verdict_of(capsys, live, rep)
+    assert (code, said["outcome"]) == (1, "invalid") and said["reasons"]
+
+
+@needs_flowgentic
+def test_cut_run_is_incomplete(tmp_path):
+    """A run cut short (a preempted job) is incomplete. ``--skip-complete`` sets it aside under
+    ``<dir>.cut-1`` and runs it afresh; a run that ended is not run again."""
+    from impeccable.validate import validate_run
+    from miniapp_impeccable import main
+
+    live = fixture_run(tmp_path / "live", targets=2)
+    cut(live, keep_decisions=5)
+    assert validate_run(live).outcome == "incomplete"
+    argv = ["run", "--config", SMALL_PATH, "--planner", "fixture", "--targets", "2"]
+    argv += ["--run-dir", str(live), "--skip-complete"]
+    assert main(argv) == 0
+    assert (tmp_path / "live.cut-1").is_dir() and validate_run(live).outcome == "valid"
+    assert main(argv) == 0
+    assert not (tmp_path / "live.cut-2").exists()
+
+
+@needs_flowgentic
+def test_skip_complete_sets_aside_a_directory_without_run_json(tmp_path, capsys):
+    """A run cut before it wrote run.json is set aside too, under the first free
+    ``.cut-<n>``; without ``--skip-complete`` a directory that holds a run is refused."""
+    from impeccable.validate import validate_run
+    from miniapp_impeccable import main
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "config.yaml").write_text("half written")
+    (tmp_path / "run.cut-1").mkdir()
+    fixture_run(run_dir, targets=1, extra=["--skip-complete"])
+    assert (tmp_path / "run.cut-2" / "config.yaml").read_text() == "half written"
+    assert validate_run(run_dir).outcome == "valid"
+    argv = ["run", "--config", SMALL_PATH, "--targets", "1", "--run-dir", str(run_dir)]
+    capsys.readouterr()
+    assert main(argv) == 2
+    assert "holds a run already" in capsys.readouterr().err
+
+
+@needs_flowgentic
+def test_deadline_outcome(tmp_path):
+    """``--deadline`` ends the run's open targets ``deadline``, and the run ends (exit 0, run.json
+    ``ended``), valid. T0's dock job is in flight at the deadline (its docks held by a delay):
+    the job is a ``TaskFailed`` with ``reason="deadline"`` and no report; T1, never admitted,
+    makes no decision; each ``TargetEnded`` says the run's own deadline ended it. The replay
+    ends each target where the live run ended it, ``deadline`` (ruling R1), with that reason,
+    and the pair passes."""
+    from impeccable.metrics import LIVE_ENDED, OWN_DEADLINE, load_run
+    from impeccable.run import PASSING
+    from impeccable.validate import validate_pair, validate_run
+
+    live = fixture_run(tmp_path / "live", targets=2, admit=1, delay=HELD, deadline=CUT_AT)
+    run = load_run(live)
+    assert run.manifest["outcomes"] == {"T0": "deadline", "T1": "deadline"}
+    assert run.manifest["ended"] is not None
+    v = validate_run(live)
+    assert v.outcome in PASSING, v.reasons
+    sends = [e for e in events_named(run, "TaskFailed") if e["action"] == "send"]
+    assert [(e["logical_task_id"], e["reason"]) for e in sends] == [("T0/d1", "deadline")]
+    assert "T0/d1/report" not in run.results
+    assert [r["decision_id"] for r in run.decisions if r["tool"] == "send"] == ["T0/d1"]
+    assert not [r for r in run.decisions if r["target"] == "T1"]
+    assert {e["target"]: e["reason"] for e in target_ended(live)} == {
+        "T0": OWN_DEADLINE,
+        "T1": OWN_DEADLINE,
+    }
+    rep = replay_run(tmp_path / "rep", live)
+    assert load_run(rep).manifest["outcomes"] == run.manifest["outcomes"]
+    said = LIVE_ENDED.format("deadline")
+    assert {e["target"]: e["reason"] for e in target_ended(rep)} == {"T0": said, "T1": said}
+    v = validate_pair(live, rep)
+    assert v.outcome in PASSING, v.reasons
+
+
+@needs_flowgentic
+@pytest.mark.parametrize("how", ["coordinator_invalid", "executor_invalid", "worker_failed"])
+def test_replay_ends_a_target_where_its_live_run_ended(tmp_path, monkeypatch, how):
+    """Ruling R1: a live target that ended without a final decision (its coordinator's or its
+    executor's replies stayed invalid; a worker failed) ends the same way in the replay once its
+    agent has used every recorded decision, with the reason "replay: live ended here (...)",
+    not as a mismatch; the pair passes."""
+    import impeccable.agents as agents
+    from impeccable.metrics import LIVE_ENDED, load_run
+    from impeccable.run import PASSING
+    from impeccable.validate import validate_pair
+
+    makers, targets = {}, 1
+    if how == "coordinator_invalid":
+        makers["coordinator"], targets = fixture_fleet_with(TextOnlyFor("T1")), 2
+        ended = {"T1": "planner_invalid_output"}
+    elif how == "executor_invalid":
+        makers["executor"] = fixture_fleet_with(TextOnlyFor("T0/d1"))
+        ended = {"T0": "planner_invalid_output"}
+    else:
+        monkeypatch.setattr(agents, "run_tool", breaking_first_dock("error"))
+        ended = {"T0": "worker_failed"}
+    code, live = run_with(tmp_path, targets=targets, **makers)
+    monkeypatch.undo()
+    outcomes = load_run(live).manifest["outcomes"]
+    assert code == 0 and {t: outcomes[t] for t in ended} == ended
+    rep = replay_run(tmp_path / "rep", live)
+    assert load_run(rep).manifest["outcomes"] == outcomes
+    reasons = {e["target"]: e["reason"] for e in target_ended(rep)}
+    assert reasons == {t: LIVE_ENDED.format(ended[t]) if t in ended else "" for t in outcomes}
+    v = validate_pair(live, rep)
+    assert v.outcome in PASSING, v.reasons
+
+
+@needs_flowgentic
+def test_a_replay_cut_by_its_own_deadline_is_incomplete(tmp_path, capsys):
+    """Ruling R2: a replay whose own ``--deadline`` fires before its targets' records ran out
+    ends them ``deadline``; the replay is a valid run, but the pair is ``incomplete`` with the
+    reason "replay cut by its own deadline", never valid or invalid, and what the cut replay
+    did not do is not compared."""
+    from impeccable.metrics import OWN_DEADLINE, load_run
+    from impeccable.run import PASSING
+    from impeccable.validate import (
+        REPLAY_CUT,
+        SAME_DECISIONS,
+        SAME_OUTCOMES,
+        SAME_TASKS,
+        validate_pair,
+        validate_run,
+    )
+
+    live = fixture_run(tmp_path / "live", targets=2, admit=1)
+    rep = replay_run(tmp_path / "rep", live, delay=HELD, deadline=CUT_AT)
+    assert load_run(rep).manifest["outcomes"] == {"T0": "deadline", "T1": "deadline"}
+    assert {e["reason"] for e in target_ended(rep)} == {OWN_DEADLINE}
+    assert validate_run(rep).outcome in PASSING
+    v = validate_pair(live, rep)
+    assert v.outcome == "incomplete", v.reasons
+    assert [r for r in v.reasons if r.startswith(REPLAY_CUT)] == [
+        f"{REPLAY_CUT}: T0",
+        f"{REPLAY_CUT}: T1",
+    ]
+    assert not [r for r in v.reasons if r.startswith((SAME_DECISIONS, SAME_TASKS, SAME_OUTCOMES))]
+    code, said = verdict_of(capsys, live, rep)
+    assert (code, said["outcome"]) == (1, "incomplete")
+
+
+@needs_flowgentic
+def test_run_records_its_options(tmp_path):
+    """``--seed`` replaces the config's seed; ``--label``, ``--runtime``, the allocation file's
+    JSON (its nulls kept) and the delay are recorded in run.json, and the delay is in the
+    delayed tasks' ``work``. A deadline that does not pass changes nothing."""
+    from impeccable.run import PASSING
+
+    alloc = tmp_path / "allocation.json"
+    given = {"cpus": 8, "gpus": None, "gpu_name": None, "node": "n1", "job_id": None}
+    alloc.write_text(json.dumps(given))
+    extra = ["--seed", "7", "--label", "b1-live", "--runtime", "concurrent"]
+    extra += ["--allocation-file", str(alloc)]
+    run_dir = fixture_run(
+        tmp_path / "run", targets=1, delay="screen:T0:0.01", deadline=300, extra=extra
+    )
+    run, verdict = load_and_validate(run_dir)
+    assert verdict.outcome in PASSING, verdict.reasons
+    assert "deadline" not in run.manifest["outcomes"].values()
+    assert [e["reason"] for e in events_named(run, "TargetEnded")] == [""]
+    m = run.manifest
+    assert (m["seed"], run.config.seed, m["label"], m["runtime"]) == (7, 7, "b1-live", "concurrent")
+    assert m["allocation"] == given
+    assert m["delay"] == {"tool": "screen", "target": "T0", "seconds": 0.01}
+    screens = [res for lid, res in run.results.items() if lid.endswith("/ml1")]
+    assert screens and all(res["input"]["work"]["delay_s"] == 0.01 for res in screens)
+
+
+def test_run_refuses_bad_options_before_anything_runs(tmp_path, capsys):
+    """``run`` refuses, with exit status 2 and the reason, before it writes anything: an
+    allocation file that is missing, not JSON or without its keys; a delay that is not
+    ``TOOL:TARGET:SECONDS``, names no task tool or no target of the run; no ``--config`` nor
+    ``--replay``; ``--replay`` with an option the recorded run fixes (F19); the replay of a run
+    that has not ended."""
+    from miniapp_impeccable import main
+
+    run_dir = tmp_path / "run"
+    bad_json, keyless = tmp_path / "bad.json", tmp_path / "keyless.json"
+    bad_json.write_text("{cpus")
+    keyless.write_text(json.dumps({"cpus": 8}))
+    unfinished = tmp_path / "unfinished"
+    unfinished.mkdir()
+    (unfinished / "run.json").write_text(json.dumps({"run_id": "fixture-1"}))
+    live = ["run", "--config", SMALL_PATH, "--run-dir", str(run_dir)]
+    replay = ["run", "--replay", str(unfinished), "--run-dir", str(run_dir)]
+    cases = [
+        ([*live, "--allocation-file", str(tmp_path / "none.json")], "none.json"),
+        ([*live, "--allocation-file", str(bad_json)], "bad.json"),
+        ([*live, "--allocation-file", str(keyless)], "gpus"),
+        ([*live, "--delay", "dock:T0"], "TOOL:TARGET:SECONDS"),
+        ([*live, "--delay", "docking:T0:1"], "docking"),
+        ([*live, "--delay", "dock:T9:1"], "T9"),
+        ([*live, "--delay", "dock:T0:-1"], "-1"),
+        (["run", "--run-dir", str(run_dir)], "--config or --replay"),
+        ([*replay, "--config", SMALL_PATH], "--config"),
+        ([*replay, "--planner", "fixture"], "--planner"),
+        ([*replay, "--seed", "3"], "--seed"),
+        ([*replay, "--targets", "1"], "--targets"),
+        (replay, "has not ended"),
+    ]
+    for argv, reason in cases:
+        capsys.readouterr()
+        assert main(argv) == 2, argv
+        assert reason in capsys.readouterr().err, argv
+        assert not run_dir.exists(), argv

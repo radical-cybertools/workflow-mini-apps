@@ -277,7 +277,8 @@ def trace(
     screens, then its planner fails twice (``planner_invalid_output``); with
     ``t1="cancelled"`` its first dock is cancelled at the deadline; with ``t1="retried"`` one of
     its two first docks fails, the executor docks that compound again at exhaustiveness 1 and
-    reports, and the deadline ends it. One clock domain, times in ns, unless pinned (ms) or
+    reports, and the deadline ends it; with ``t1="docked"`` its first dock ends and the deadline
+    ends it before the job reports. One clock domain, times in ns, unless pinned (ms) or
     moved. The keyword times pin the focal decision of ``level``."""
     focal = FOCAL[level]
     pins = dict(pins or {})
@@ -363,6 +364,21 @@ def trace(
             attempt=0,
         )
         b.report("T1/d1/r3.0", ["T1/d1/r2.0/task"])
+        outcome = "deadline"
+    elif t1 == "docked":
+        b.task("T1/d0", "screen", {}, (), {"top": TOP["T1"]}, batch=0)
+        b.send("T1/d1", "dock", ["c000021"], ["T1/d0/ml1"])
+        dock = {"compound": "c000021", "exhaustiveness": 1}
+        b.task(
+            "T1/d1/r1.0",
+            "dock",
+            dock,
+            (),
+            {"estimate": -8.8},
+            cid="c000021",
+            exhaustiveness=1,
+            attempt=0,
+        )
         outcome = "deadline"
     else:
         b.task("T1/d0", "screen", {}, (), {"top": TOP["T1"]}, batch=0)
@@ -917,3 +933,57 @@ def test_pair_carries_each_runs_verdict(tmp_path):
     rep = write_trace(tmp_path / "rep", replay_of())
     v = validate_pair(live, rep)
     assert v.outcome == "incomplete" and "live: run has not ended" in v.reasons
+
+
+def _ended_as(run: Run, target: str, outcome: str, reason: str) -> Run:
+    """``run``, whose ``target`` ended ``outcome`` with its ``TargetEnded`` giving ``reason``."""
+    (ended,) = events(run, "TargetEnded", target=target)
+    ended.update(outcome=outcome, reason=reason)
+    run.manifest["outcomes"][target] = outcome
+    return run
+
+
+@pytest.mark.parametrize("live_t1", ["cancelled", "invalid_output"])
+def test_pair_cut_by_the_replays_own_deadline_is_incomplete(tmp_path, live_t1):
+    """Ruling R2: the replay's own deadline ended T1 before its records ran out, so the pair is
+    incomplete, with the reason, never valid or invalid. What the cut replay did not do (the
+    live run's dock job; the live run's own outcome) is not compared."""
+    from impeccable.metrics import OWN_DEADLINE
+    from impeccable.validate import REPLAY_CUT
+
+    live = write_trace(tmp_path / "live", trace(t1=live_t1))
+    rep = _ended_as(replay_of(), "T1", "deadline", OWN_DEADLINE)
+    v = validate_pair(live, write_trace(tmp_path / "rep", rep))
+    assert v.outcome == "incomplete"
+    # the cut live dock job leaves the live run's metrics for it unavailable, as on its own
+    assert [r for r in v.reasons if not r.startswith("live: ")] == [f"{REPLAY_CUT}: T1"]
+
+
+def test_pair_leaves_out_a_task_the_live_run_never_finished(tmp_path):
+    """Ruling R1: the live run's deadline cut T1's dock (a ``TaskFailed``, no result); its replay
+    ran that dock to its end, then ended T1 where the live run ended. The live run has no
+    evidence to compare it with, so it is no difference: the pair passes, with each run's own
+    verdict (``valid, metric unavailable``: the cut dock and the unreported job have no times)."""
+    from impeccable.metrics import LIVE_ENDED
+
+    live = write_trace(tmp_path / "live", trace(t1="cancelled"))
+    rep = _ended_as(replay_of(t1="docked"), "T1", "deadline", LIVE_ENDED.format("deadline"))
+    rep = write_trace(tmp_path / "rep", rep)
+    v = validate_pair(live, rep)
+    assert v.outcome == "valid, metric unavailable"
+    runs = (("live", live), ("replay", rep))
+    assert v.reasons == [f"{name}: {r}" for name, d in runs for r in validate_run(d).reasons]
+
+
+def test_pair_still_compares_a_task_the_live_run_never_committed(tmp_path):
+    """A task only the replay has, which the live run never committed (so it has no failure for
+    it), is still a difference, as its decisions are."""
+    from impeccable.metrics import LIVE_ENDED
+    from impeccable.validate import SAME_DECISIONS, SAME_TASKS
+
+    live = write_trace(tmp_path / "live", trace())
+    rep = _ended_as(replay_of(t1="docked"), "T1", "deadline", LIVE_ENDED.format("deadline"))
+    v = validate_pair(live, write_trace(tmp_path / "rep", rep))
+    assert v.outcome == "invalid", v
+    assert f"{SAME_TASKS}: T1/d1/r1.0/task not in the live run" in v.reasons, v
+    assert f"{SAME_DECISIONS}: T1/d1/r1.0 not in the live run" in v.reasons, v

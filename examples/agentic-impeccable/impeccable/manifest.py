@@ -20,7 +20,7 @@ RUN_JSON_FIELDS = {
     "admit": "the admission policy",
     "runtime": "concurrent | dragon",
     "allocation": "dict (cpus, gpus, gpu_name, node, job_id) from --allocation-file, or null",
-    "delay": "the injected delay, or null",
+    "delay": "dict (tool, target, seconds) from --delay, or null",
     "versions": "dict: python, wfMiniAPI, flowgentic, rhapsody, asyncflow, and model when live",
     "t_start": "wall time the run started",
     "outcomes": "{target: outcome}",

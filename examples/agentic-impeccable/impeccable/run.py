@@ -23,14 +23,23 @@ the run goes on); ``RunStarted``; the targets, at most ``cfg.admit`` at once, in
 passes at ``valid`` or ``valid, metric unavailable``.
 
 A target's outcome is set where its end is known: ``stop`` (``stopped_lead``), the evidence
-listener (``worker_failed``; an executor's failure, by ``commit.outcome_of``), else the
-coordinator's own failure (``commit.outcome_of``: ``TargetEnd`` from ``trim``,
-``InvalidOutput``, ``ReplayMismatch``, a model service's error).
+listener (``worker_failed``; an executor's failure, by ``commit.outcome_of``), the run's
+deadline (``deadline``, ``_cut``), else the coordinator's own failure (``commit.outcome_of``:
+``TargetEnd`` from ``trim``, ``InvalidOutput``, ``ReplayMismatch``, ``LiveEnded``, a model
+service's error). ``TargetEnded`` gives the reason when the trace must say why (the trace
+contract in ``metrics.py``).
+
+The deadline (``run --deadline``) counts from the start of ``run_once``. When it passes with
+targets still open, they end ``deadline``, a target not admitted yet starts no agent, the agents
+are stopped, and the run ends as any run does: ``RunEnded``, run.json ``ended``, the verdict.
 
 The planners: each level's fleet comes from a maker ``(level, ctx) -> PlannerFleet``.
 ``fixture`` and ``replay`` have defaults (``fixture_fleet``; ``replay_fleet`` over the live
-run's ``decisions.jsonl``); a ``live`` run needs both makers. A replay's ``run.json`` names the
-live run by its ``run_id`` in ``replay_of`` and copies its ``pair_id``.
+run's ``decisions.jsonl``); a ``live`` run needs both makers. Only a run that ended can be
+replayed, with its recorded config (``recorded_config``); past an agent's last record, the
+replay ends the target where the live run ended it, if it ended there without a final decision
+(``transports.LiveEnded``). A replay's ``run.json`` names the live run by its ``run_id`` in
+``replay_of`` and copies its ``pair_id``.
 
 OpenTelemetry is off by default. With ``otel`` (``run --otel DIR``, ``flowgentic[otlp]``),
 Flowgentic writes its spans and metrics into DIR (``spans.jsonl``, ``metrics.jsonl``) and also
@@ -55,18 +64,21 @@ from typing import Any
 
 import yaml
 
-from .commit import outcome_of
+from .commit import outcome_of, reason_of
 from .config import Config, config_hash, load
 from .context import RunContext
 from .decisions import DecisionLog
 from .events import Emitter
 from .manifest import mark_ended, read_run_json, write_run_json
+from .metrics import OWN_DEADLINE
 from .prompts import LEVELS, WARMUP, coordinator_observation, warmup_observation
 
 log = logging.getLogger(__name__)
 
 MODES = ("fixture", "live", "replay")
+RUNTIMES = ("concurrent",)  # RHAPSODY's concurrent backend; the Dragon runtime is to come
 PASSING = ("valid", "valid, metric unavailable")
+CUT_WAIT_S = 30.0  # how long the deadline's cut waits for the stopped jobs' sends to end
 FleetMaker = Callable[[str, RunContext], Any]
 _otel: Any = None  # Flowgentic's OTel export, configured once per process
 
@@ -82,20 +94,32 @@ def run_once(
     executor: FleetMaker | None = None,
     label: str | None = None,
     otel=None,
+    allocation: dict | None = None,
+    delay: dict | None = None,
+    deadline: float | None = None,
+    runtime: str = "concurrent",
 ) -> int:
     """Run ``cfg``'s targets once into ``run_dir``; the exit code: MiniApp's exit hint (0 when
     the validator passes and the telemetry is complete), 1 when the run failed or one of its
     hooks did (a listener's error, a checked call not committed: logged with their count), 2
-    when it is refused (``run_dir`` holds a run already, or a live run without fleet makers). An
-    error of a fleet maker, or of building the agents, is raised, after the engine is shut down.
+    when it is refused (``run_dir`` holds a run already, a live run without fleet makers, the
+    replay of a run that has not ended). An error of a fleet maker, or of building the agents,
+    is raised, after the engine is shut down.
 
-    ``mode``: ``fixture``, ``live`` or ``replay`` (with ``replay_of``, the live run's directory).
-    ``admit`` replaces ``cfg.admit``. ``coordinator`` and ``executor``: the levels' fleet makers,
-    each ``(level, ctx) -> PlannerFleet``, by default the mode's. ``label``: run.json's.
-    ``otel``: a directory for Flowgentic's OpenTelemetry files (``flowgentic[otlp]``); it also
-    exports over OTLP/HTTP (the module's docstring)."""
+    ``mode``: ``fixture``, ``live`` or ``replay`` (with ``replay_of``, the live run's directory;
+    ``cfg`` should be the live run's, ``recorded_config``). ``admit`` replaces ``cfg.admit``.
+    ``coordinator`` and ``executor``: the levels' fleet makers, each ``(level, ctx) ->
+    PlannerFleet``, by default the mode's. ``label``, ``allocation`` (``{cpus, gpus, gpu_name,
+    node, job_id}``), ``delay`` (``{"tool", "target", "seconds"}``: that task tool's calls of
+    that target sleep in their body, for testing) and ``runtime`` (one of ``RUNTIMES``) are
+    recorded in run.json. ``deadline``: seconds from now after which the open targets end
+    ``deadline`` (``_cut``). ``otel``: a directory for Flowgentic's OpenTelemetry files
+    (``flowgentic[otlp]``); it also exports over OTLP/HTTP (the module's docstring)."""
+    start = time.monotonic()
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}; use one of {list(MODES)}")
+    if runtime not in RUNTIMES:
+        raise ValueError(f"unknown runtime {runtime!r}; use one of {list(RUNTIMES)}")
     if admit is not None:
         cfg = dataclasses.replace(cfg, admit=admit)
     run_dir = Path(run_dir)
@@ -108,8 +132,11 @@ def run_once(
         if replay_of is None:
             raise ValueError("a replay needs replay_of, the live run's directory")
         live = read_run_json(Path(replay_of) / "run.json")
+        if live.get("ended") is None:
+            print(f"{replay_of} has not ended: there is nothing to replay", file=sys.stderr)
+            return 2
         decisions = DecisionLog.read(Path(replay_of) / "decisions.jsonl")
-        default = _replay_maker(decisions)
+        default = _replay_maker(decisions, live.get("outcomes") or {})
     elif mode == "fixture":
         default = _fixture_maker
     else:
@@ -126,12 +153,54 @@ def run_once(
         "replay_of": live["run_id"] if live else None,
     }
     _write_config(cfg, run_dir / "config.yaml")
+    recorded = {"label": label, "runtime": runtime, "allocation": allocation, "delay": delay}
+    deadline_at = None if deadline is None else start + deadline
     exporter = _configure_otel(otel, run_id) if otel is not None else None
     try:
-        return asyncio.run(_run(cfg, mode, run_dir, ids, makers, label))
+        return asyncio.run(_run(cfg, mode, run_dir, ids, makers, recorded, deadline_at))
     finally:
         if exporter is not None:
             exporter.shutdown()
+
+
+def recorded_config(run_dir) -> Config:
+    """The config the run in ``run_dir`` ran with, for its replay: the file its run.json names
+    (``config_path``, relative to the run directory or absolute), which must have the recorded
+    ``config_hash``. ValueError for a run that has not ended or a config that is not the
+    recorded one; OSError for a missing file."""
+    run_dir = Path(run_dir)
+    manifest = read_run_json(run_dir / "run.json")
+    if not isinstance(manifest, dict) or manifest.get("ended") is None:
+        raise ValueError(f"{run_dir} has not ended: there is nothing to replay")
+    try:
+        path = Path(manifest["config_path"])
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"{run_dir}: run.json names no config_path") from exc
+    cfg = load(path if path.is_absolute() else run_dir / path)
+    if config_hash(cfg) != manifest.get("config_hash"):
+        raise ValueError(f"{run_dir}: {path} is not the config the run recorded (config_hash)")
+    return cfg
+
+
+def skip_complete(run_dir) -> bool:
+    """``run --skip-complete``: True when ``run_dir`` holds a run that ended (left as it is).
+    Else whatever is there, a run cut short with or without its run.json, is set aside as
+    ``<dir>.cut-<n>`` (``n`` the first free number from 1), and False: the run starts afresh."""
+    run_dir = Path(run_dir)
+    try:
+        manifest = read_run_json(run_dir / "run.json")
+        if isinstance(manifest, dict) and manifest.get("ended") is not None:
+            return True
+    except (OSError, ValueError):
+        pass
+    if run_dir.exists():
+        n = 1
+        while run_dir.with_name(f"{run_dir.name}.cut-{n}").exists():
+            n += 1
+        aside = run_dir.with_name(f"{run_dir.name}.cut-{n}")
+        run_dir.rename(aside)
+        log.warning("%s holds a run that did not end: set aside as %s", run_dir, aside)
+    return False
 
 
 def _fixture_maker(level: str, ctx: RunContext):
@@ -140,11 +209,11 @@ def _fixture_maker(level: str, ctx: RunContext):
     return fixture_fleet(level, ctx.lookup, ctx.cfg, ctx.emit)
 
 
-def _replay_maker(decisions: list[dict]) -> FleetMaker:
+def _replay_maker(decisions: list[dict], outcomes: dict) -> FleetMaker:
     def make(level: str, ctx: RunContext):
         from .transports import replay_fleet
 
-        return replay_fleet(level, decisions, ctx.cfg, ctx.emit)
+        return replay_fleet(level, decisions, ctx.cfg, ctx.emit, outcomes=outcomes)
 
     return make
 
@@ -200,7 +269,9 @@ def _backend_name(fleet) -> str:
     return f"{listener.actor}:{listener.provider}" if listener.provider else listener.actor
 
 
-async def _run(cfg: Config, mode: str, run_dir: Path, ids: dict, makers, label) -> int:
+async def _run(
+    cfg: Config, mode: str, run_dir: Path, ids: dict, makers, recorded: dict, deadline_at
+) -> int:
     from radical.asyncflow import WorkflowEngine
     from rhapsody.backends import ConcurrentExecutionBackend
 
@@ -226,7 +297,7 @@ async def _run(cfg: Config, mode: str, run_dir: Path, ids: dict, makers, label) 
     app.check("validator", verify=validator)
     emitter = Emitter(telemetry, {"mode": mode, "config_hash": chash, **ids})
     try:
-        ctx = RunContext.create(cfg, run_dir, emitter.emit)
+        ctx = RunContext.create(cfg, run_dir, emitter.emit, delay=recorded["delay"])
         fleets = {level: makers[level](level, ctx) for level in LEVELS}
         agents = build(ctx, fleets, flow, telemetry)
     except BaseException:  # a fleet maker or the agents failed: no run, but no engine left behind
@@ -239,15 +310,12 @@ async def _run(cfg: Config, mode: str, run_dir: Path, ids: dict, makers, label) 
         **ids,
         "mode": mode,
         "planner_backend": {level: _backend_name(fleet) for level, fleet in fleets.items()},
-        "label": label,
         "config_hash": chash,
         "config_path": "config.yaml",
         "seed": cfg.seed,
         "targets": list(ctx.targets),
         "admit": cfg.admit,
-        "runtime": "concurrent",
-        "allocation": None,
-        "delay": None,
+        **recorded,
         "versions": _versions(),
         "t_start": time.time(),
         "outcomes": {},
@@ -260,7 +328,7 @@ async def _run(cfg: Config, mode: str, run_dir: Path, ids: dict, makers, label) 
                 try:
                     await _warmup(ctx, agents)
                     ctx.emit("RunStarted")
-                    await _drive(ctx, agents)
+                    await _drive(ctx, agents, deadline_at)
                 finally:
                     ctx.emit("RunEnded")
                     for fleet in fleets.values():
@@ -339,15 +407,46 @@ async def _warmup(ctx: RunContext, agents) -> None:
     path.write_text(json.dumps({"tasks": ctx.warmup, "calls": said}, indent=2) + "\n")
 
 
-async def _drive(ctx: RunContext, agents) -> None:
-    """The targets, at most ``cfg.admit`` at once, started in target order."""
+async def _drive(ctx: RunContext, agents, deadline_at: float | None) -> None:
+    """The targets, at most ``cfg.admit`` at once, started in target order; at ``deadline_at``
+    (``time.monotonic()``), if they have not all ended, ``_cut``."""
     gate = asyncio.Semaphore(ctx.cfg.admit)
 
     async def one(tid: str) -> None:
         async with gate:
             await _target(ctx, agents, tid)
 
-    await asyncio.gather(*(one(tid) for tid in ctx.targets))
+    runs = asyncio.ensure_future(asyncio.gather(*(one(tid) for tid in ctx.targets)))
+    left = None if deadline_at is None else max(0.0, deadline_at - time.monotonic())
+    done, _ = await asyncio.wait({runs}, timeout=left)
+    if not done:
+        await _cut(ctx, agents)
+    await runs
+
+
+async def _cut(ctx: RunContext, agents) -> None:
+    """The run's deadline passed. Each target that has no outcome yet ends ``deadline``, its
+    ``TargetEnded`` saying why (``OWN_DEADLINE``); one not admitted yet starts no agent. The
+    hosts stop at once: a running coordinator or executor is cancelled (a cut job's ``send``
+    is a ``TaskFailed`` with ``reason="deadline"``, and has no report), a waiting one is
+    withdrawn. The driver then waits, up to ``CUT_WAIT_S``, until every job's ``send`` has
+    ended, so the trace has it. Tasks already running are not waited for: the engine's
+    shutdown ends them (``TaskFailed``, ``reason="deadline"``), and with the concurrent runtime
+    it waits for their threads."""
+    open_ = [tid for tid, state in ctx.targets.items() if state.outcome is None]
+    log.warning("the run's deadline passed: %s end deadline", ", ".join(open_) or "no target")
+    for tid in open_:
+        ctx.targets[tid].outcome = "deadline"
+        ctx.reasons[tid] = OWN_DEADLINE
+    await agents.coord_host.stop(drain=False)
+    await agents.exec_host.stop(drain=False)
+    until = time.monotonic() + CUT_WAIT_S
+    while not set(ctx.jobs) <= ctx.ended_jobs:
+        if time.monotonic() > until:
+            left = sorted(set(ctx.jobs) - ctx.ended_jobs)
+            log.error("after the deadline, the sends of %s never ended", ", ".join(left))
+            return
+        await asyncio.sleep(0.01)
 
 
 async def _target(ctx: RunContext, agents, tid: str) -> None:
@@ -357,22 +456,25 @@ async def _target(ctx: RunContext, agents, tid: str) -> None:
     who = {"target": tid, "level": "coordinator", "agent": tid}
     ctx.emit("TargetStarted", **who)
     try:
-        if not state.allowed():
+        if state.outcome is not None:  # the run's deadline ended it before it was admitted
+            pass
+        elif not state.allowed():
             state.outcome = "budget_exhausted"
         else:
             first = coordinator_observation(state)[0]
             result, _ = await agents.coord_host.submit(Agent(id=tid, input=first))
-            if state.outcome is None:
-                state.outcome = (
-                    outcome_of(result.error, "coordinator")
-                    if result.status == "failed"
-                    else f"failed: the coordinator ended {result.status}"
-                )
+            if state.outcome is None and result.status == "failed":
+                state.outcome = outcome_of(result.error, "coordinator")
+                if reason_of(result.error):
+                    ctx.reasons[tid] = reason_of(result.error)
+            elif state.outcome is None:
+                state.outcome = f"failed: the coordinator ended {result.status}"
     except Exception as exc:
         log.exception("target %s failed", tid)
         if state.outcome is None:
             state.outcome = f"failed: {exc!r}"
     finally:
-        ctx.emit("TargetEnded", outcome=str(state.outcome), **who)
+        reason = ctx.reasons.get(tid, "")
+        ctx.emit("TargetEnded", outcome=str(state.outcome), reason=reason, **who)
         ctx.listeners["coordinator"].forget(tid)
         ctx.drain_replies()

@@ -6,7 +6,8 @@ The agents, tools, ``trim`` and hooks are the same in every mode; only the trans
 - **live** (``HTTPTransport``): a vLLM server per endpoint (``live_fleet``), or OpenRouter for
   the coordinator (``openrouter_fleet``), with the decoding of ``decoding(cfg)``.
 - **replay** (``ReplayTransport``): the decisions a live run committed, agent by agent, after
-  checking the new run's observation against the recorded one.
+  checking the new run's observation against the recorded one; past an agent's last record, the
+  end the live run gave its target (``LiveEnded``).
 
 A transport reads the agent from the marker of the latest observation in the request
 (``latest_marker``): ``trim`` makes that observation the history's first message (the loop puts
@@ -64,7 +65,7 @@ import jsonschema
 from flowgentic.fleet import CallRecord, Fleet, HTTPTransport, Recovery, Reply, ToolCall
 
 from .prompts import LEVELS, WARMUP, WARMUP_CALLS, parse_marker, reask
-from .state import JobState, TargetState, _fits
+from .state import JobState, TargetEnd, TargetState, _fits
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +98,26 @@ class ReplayMismatch(Exception):
     def __init__(self, agent: str, what: str):
         super().__init__(f"{agent}: {what}")
         self.agent, self.what = agent, what
+
+
+# The live outcomes a target can end with after its agents' last committed decision (ruling R1)
+LIVE_ENDS = (
+    "planner_invalid_output",
+    "planner_service_failed",
+    "executor_failed",
+    "worker_failed",
+    "deadline",
+)
+
+
+class LiveEnded(TargetEnd):
+    """The replay used every recorded decision of an agent whose live run ended the target with
+    ``outcome``, one of ``LIVE_ENDS``, without a final decision: the replay ends it there with
+    the same outcome (ruling R1). Its message is the outcome, as ``TargetEnd``'s is."""
+
+    def __init__(self, agent: str, outcome: str):
+        super().__init__(outcome)
+        self.agent = agent
 
 
 def latest_marker(messages: Sequence[Any]) -> dict:
@@ -274,16 +295,17 @@ class ReplayTransport:
     agent: for the agent of the latest observation (a target, or the job an executor runs), its
     next committing reply, with only its committed calls in index order. Before it returns one,
     the observation's evidence ids and ``obs`` hash must equal the record's ``evidence_ids`` and
-    ``obs_hash`` (the hash covers the evidence payloads); else, or with no reply left, it raises
-    ``ReplayMismatch`` and consumes nothing. A warm-up call gets the level's fixed call and
-    reads no record."""
+    ``obs_hash`` (the hash covers the evidence payloads); else it raises ``ReplayMismatch`` and
+    consumes nothing. With no reply left, it raises ``LiveEnded`` when the live run ended the
+    agent's target with one of ``LIVE_ENDS`` (``outcomes``, the live run.json's), else
+    ``ReplayMismatch``. A warm-up call gets the level's fixed call and reads no record."""
 
     model = "replay"
 
-    def __init__(self, level: str, decisions: list[dict]):
+    def __init__(self, level: str, decisions: list[dict], outcomes: dict | None = None):
         if level not in LEVELS:
             raise ValueError(f"unknown level {level!r}; use one of {list(LEVELS)}")
-        self.level = level
+        self.level, self.outcomes = level, dict(outcomes or {})
         replies: dict[str, dict[int, list[dict]]] = {}
         for rec in decisions:
             if rec["level"] == level:
@@ -303,6 +325,9 @@ class ReplayTransport:
             return _warmup_reply(self.level, self.model)
         left = self._left.get(agent)
         if not left:
+            ended = self.outcomes.get(agent.split("/")[0])
+            if ended in LIVE_ENDS:
+                raise LiveEnded(agent, ended)
             raise ReplayMismatch(
                 agent,
                 f"no record left: the live run committed no more {self.level} decisions for it",
@@ -673,8 +698,13 @@ def fixture_fleet(level: str, lookup, cfg, emit, *, latency_s: float = 0.0) -> P
     return PlannerFleet(level, [transport], cfg, emit, actor="fixture")
 
 
-def replay_fleet(level: str, decisions: list[dict], cfg, emit) -> PlannerFleet:
-    return PlannerFleet(level, [ReplayTransport(level, decisions)], cfg, emit, actor="replay")
+def replay_fleet(
+    level: str, decisions: list[dict], cfg, emit, *, outcomes: dict | None = None
+) -> PlannerFleet:
+    """The replay of a live run's ``decisions`` at ``level``; ``outcomes``, the live run's, let
+    a target end where the live run ended it (``ReplayTransport``)."""
+    transport = ReplayTransport(level, decisions, outcomes)
+    return PlannerFleet(level, [transport], cfg, emit, actor="replay")
 
 
 def live_fleet(

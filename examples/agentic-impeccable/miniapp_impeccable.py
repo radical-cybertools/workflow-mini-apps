@@ -6,15 +6,32 @@ engine and reports. Every action is committed and traced before it runs.
     python examples/agentic-impeccable/miniapp_impeccable.py run \\
         --config examples/agentic-impeccable/configs/small.yaml --planner fixture --targets 1 \\
         --run-dir runs/impeccable-fixture
+    python examples/agentic-impeccable/miniapp_impeccable.py run \\
+        --replay runs/impeccable-fixture --admit 1 --run-dir runs/impeccable-replay
+    python examples/agentic-impeccable/miniapp_impeccable.py validate \\
+        runs/impeccable-fixture runs/impeccable-replay
 
 `run` has workflow-mini-apps' shape: it builds the engine and its telemetry, attaches
 `wfMiniAPI.api.MiniApp`, runs the targets inside it, then shuts the engine down, stops the
 telemetry and verifies the run, with the mini-app's validator (`impeccable/validate.py`) as
 MiniApp's check. Its run directory is described in `impeccable/run.py`.
 
-Exit status: 0 when the validator passes and the telemetry is complete; else MiniApp's exit hint
-(3: telemetry incomplete, 4: a check failed); 1 when the run itself failed, or a listener or
-the commitment failed (logged); 2 for a command it refuses.
+`run --replay RUN_DIR` runs an ended run again with its recorded config and seed, its agents
+answered with the decisions it committed; `--admit` may differ. The replay names the run it
+replays, and `validate RUN_DIR REPLAY_DIR` judges the pair; `validate RUN_DIR` alone judges one
+run. Either prints the verdict as one JSON object, `{"outcome": ..., "reasons": [...]}`.
+
+`--deadline SECONDS` ends the targets still open after SECONDS (counted from the start)
+`deadline`, and the run ends. `--skip-complete` leaves a run directory whose run ended as it
+is, and sets an unfinished one aside (`<dir>.cut-<n>`) before running afresh.
+`--allocation-file`, `--label` and `--runtime` are recorded in `run.json` for the analysis.
+`--delay TOOL:TARGET:SECONDS`, for testing, holds that tool's tasks of one target.
+
+Exit status of `run`: 0 when the validator passes and the telemetry is complete (or the run
+had ended already, with `--skip-complete`); else MiniApp's exit hint (3: telemetry incomplete,
+4: a check failed); 1 when the run itself failed, or a listener or the commitment failed
+(logged); 2 for a command it refuses, before anything runs. Of `validate`: 0 for `valid` and
+`valid, metric unavailable`, 1 otherwise.
 
 The fixture planner (`--planner fixture`) answers both levels with the design's rules, on a
 laptop, with no model. The live planner is not wired into this command yet.
@@ -27,16 +44,26 @@ collector the exports are dropped, and the run's end can wait about twice the ex
 
 import argparse
 import dataclasses
+import json
 import logging
+import math
 import sys
 import time
 from pathlib import Path
+
+import yaml
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from impeccable.config import load  # noqa: E402 - after the application's path
+from impeccable.config import Config, load  # noqa: E402 - after the application's path
+from impeccable.metrics import TASK_ACTIONS  # noqa: E402
+
+# --allocation-file's keys, each null or of this type
+ALLOCATION = {"cpus": int, "gpus": int, "gpu_name": str, "node": str, "job_id": str}
+# the options a replay takes from the run it replays, which it refuses (F19)
+FIXED_BY_REPLAY = ("config", "planner", "seed", "targets")
 
 
 def _positive(text: str) -> int:
@@ -46,29 +73,74 @@ def _positive(text: str) -> int:
     return value
 
 
+def _seconds(text: str) -> float:
+    value = float(text)
+    if not (value > 0 and math.isfinite(value)):
+        raise argparse.ArgumentTypeError(f"{text} is not a number of seconds above 0")
+    return value
+
+
 def parse(argv=None) -> argparse.Namespace:
+    from impeccable.run import RUNTIMES
+
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     sub = p.add_subparsers(dest="command", required=True)
-    r = sub.add_parser("run", help="run the config's targets once")
-    r.add_argument("--config", required=True, help="the run's config (YAML)")
+    r = sub.add_parser("run", help="run the config's targets once, or replay a run")
+    r.add_argument("--config", help="the run's config (YAML); a replay takes its run's")
     r.add_argument(
         "--planner",
         choices=["fixture", "live"],
-        default="fixture",
         help="who answers the agents: the fixture's rules, or models (default: fixture)",
     )
     r.add_argument(
         "--targets", type=_positive, help="run this many targets (default: the config's)"
     )
+    r.add_argument("--seed", type=int, help="the run's seed (default: the config's)")
+    r.add_argument(
+        "--replay",
+        metavar="RUN_DIR",
+        help="replay the ended run RUN_DIR: its config, seed and committed decisions",
+    )
     r.add_argument(
         "--admit", type=_positive, help="targets admitted at once (default: the config's)"
     )
     r.add_argument(
-        "--run-dir", help="where the run writes (default: runs/impeccable-<planner>-<time>)"
+        "--run-dir",
+        help="where the run writes (default: runs/impeccable-<planner or replay>-<time>)",
     )
     r.add_argument("--label", help="the name analysis groups the run by (run.json's label)")
+    r.add_argument(
+        "--allocation-file",
+        metavar="FILE",
+        help="a JSON object {cpus, gpus, gpu_name, node, job_id}, null where unknown: "
+        "run.json's allocation",
+    )
+    r.add_argument(
+        "--skip-complete",
+        action="store_true",
+        help="leave a run directory whose run ended as it is (exit 0); set an unfinished one "
+        "aside as <dir>.cut-<n> and run afresh",
+    )
+    r.add_argument(
+        "--deadline",
+        type=_seconds,
+        metavar="SECONDS",
+        help="after SECONDS from the start, end the open targets 'deadline' and the run",
+    )
+    r.add_argument(
+        "--runtime",
+        choices=RUNTIMES,
+        default="concurrent",
+        help="where the tasks run (run.json's runtime; default: concurrent)",
+    )
+    r.add_argument(
+        "--delay",
+        metavar="TOOL:TARGET:SECONDS",
+        help="for testing: TOOL's tasks of TARGET (e.g. esmacs_cg:T0:0.5) sleep SECONDS each; "
+        "recorded in run.json, outside the tasks' hashes",
+    )
     r.add_argument(
         "--otel",
         metavar="DIR",
@@ -77,6 +149,11 @@ def parse(argv=None) -> argparse.Namespace:
         "localhost:4318; without one the run's end can wait about 2 x the export timeout); "
         "needs flowgentic[otlp]; off by default",
     )
+    v = sub.add_parser(
+        "validate", help="judge a run, or a live run and its replay: the verdict as JSON"
+    )
+    v.add_argument("run", help="the run directory, or the live run of a pair")
+    v.add_argument("replay", nargs="?", help="the replay of RUN")
     return p.parse_args(argv)
 
 
@@ -87,21 +164,120 @@ def main(argv: list[str] | None = None) -> int:
     args = parse(argv)
     if args.command == "run":
         return run(args)
+    if args.command == "validate":
+        return validate(args)
     raise AssertionError(f"unknown command {args.command}")
 
 
-def run(args: argparse.Namespace) -> int:
-    from impeccable.run import run_once
+def read_allocation(path) -> dict:
+    """``--allocation-file``: a JSON object with exactly ``ALLOCATION``'s keys, each null or of
+    its type (a count at least 0); ValueError otherwise, or when the file cannot be read."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"--allocation-file {path}: {exc.strerror or exc}") from exc
+    except ValueError as exc:
+        raise ValueError(f"--allocation-file {path}: not JSON: {exc}") from exc
+    if not isinstance(data, dict) or set(data) != set(ALLOCATION):
+        has = sorted(data) if isinstance(data, dict) else type(data).__name__
+        raise ValueError(f"--allocation-file {path}: needs the keys {sorted(ALLOCATION)}: {has}")
+    for key, kind in ALLOCATION.items():
+        value = data[key]
+        if value is None:
+            continue
+        if not isinstance(value, kind) or isinstance(value, bool) or (kind is int and value < 0):
+            want = "a count at least 0" if kind is int else "a string"
+            raise ValueError(f"--allocation-file {path}: {key} is {value!r}, not null or {want}")
+    return {key: data[key] for key in ALLOCATION}
 
-    if args.planner == "live":
-        print("the live planner is not wired into run yet: use --planner fixture", file=sys.stderr)
+
+def parse_delay(text: str, cfg: Config) -> dict:
+    """``--delay TOOL:TARGET:SECONDS``: a task tool, one of the run's targets, and seconds at
+    least 0, as run.json records it (``{"tool", "target", "seconds"}``); ValueError otherwise."""
+    parts = text.split(":")
+    if len(parts) != 3:
+        raise ValueError(f"--delay {text}: give it as TOOL:TARGET:SECONDS")
+    tool, target, seconds = parts
+    if tool not in TASK_ACTIONS:
+        raise ValueError(f"--delay {text}: {tool} is not a task tool ({', '.join(TASK_ACTIONS)})")
+    targets = [f"T{t}" for t in range(cfg.targets)]
+    if target not in targets:
+        raise ValueError(f"--delay {text}: {target} is not a target of the run ({targets})")
+    try:
+        held = float(seconds)
+    except ValueError:
+        held = math.nan
+    if not (held >= 0 and math.isfinite(held)):
+        raise ValueError(f"--delay {text}: {seconds} is not a number of seconds, at least 0")
+    return {"tool": tool, "target": target, "seconds": held}
+
+
+def _mode_and_config(args: argparse.Namespace) -> tuple[str, Config]:
+    """The run's mode and config: a replay's is its recorded run's, which fixes the options
+    ``FIXED_BY_REPLAY`` (F19); else the config file's, with ``--targets`` and ``--seed``."""
+    from impeccable.run import recorded_config
+
+    if args.replay is not None:
+        given = [f"--{name}" for name in FIXED_BY_REPLAY if getattr(args, name) is not None]
+        if given:
+            raise ValueError(
+                f"--replay takes the config, planner, seed and targets of the run it replays: "
+                f"drop {' '.join(given)}"
+            )
+        return "replay", recorded_config(args.replay)
+    if args.config is None:
+        raise ValueError("run needs --config or --replay")
+    planner = args.planner or "fixture"
+    if planner == "live":
+        raise ValueError("the live planner is not wired into run yet: use --planner fixture")
+    changes = {"targets": args.targets, "seed": args.seed}
+    return planner, dataclasses.replace(
+        load(args.config), **{k: v for k, v in changes.items() if v is not None}
+    )
+
+
+def run(args: argparse.Namespace) -> int:
+    from impeccable.run import run_once, skip_complete
+
+    try:
+        mode, cfg = _mode_and_config(args)
+        allocation = read_allocation(args.allocation_file) if args.allocation_file else None
+        delay = parse_delay(args.delay, cfg) if args.delay else None
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        print(f"run: {exc}", file=sys.stderr)
         return 2
-    cfg = load(args.config)
-    if args.targets is not None:
-        cfg = dataclasses.replace(cfg, targets=args.targets)
     when = time.strftime("%Y%m%dT%H%M%S")
-    run_dir = Path(args.run_dir or f"runs/impeccable-{args.planner}-{when}")
-    return run_once(cfg, args.planner, run_dir, admit=args.admit, label=args.label, otel=args.otel)
+    run_dir = Path(args.run_dir or f"runs/impeccable-{mode}-{when}")
+    if args.skip_complete and skip_complete(run_dir):
+        print(f"[impeccable] {run_dir}: the run ended already; left as it is", flush=True)
+        return 0
+    return run_once(
+        cfg,
+        mode,
+        run_dir,
+        replay_of=args.replay,
+        admit=args.admit,
+        label=args.label,
+        otel=args.otel,
+        allocation=allocation,
+        delay=delay,
+        deadline=args.deadline,
+        runtime=args.runtime,
+    )
+
+
+def validate(args: argparse.Namespace) -> int:
+    """Print the verdict on a run, or on a live run and its replay, as one JSON object; 0 when
+    it passes."""
+    from impeccable.run import PASSING
+    from impeccable.validate import validate_pair, validate_run
+
+    if args.replay is None:
+        verdict = validate_run(args.run)
+    else:
+        verdict = validate_pair(args.run, args.replay)
+    print(json.dumps({"outcome": verdict.outcome, "reasons": verdict.reasons}), flush=True)
+    return 0 if verdict.outcome in PASSING else 1
 
 
 if __name__ == "__main__":

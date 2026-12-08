@@ -24,8 +24,9 @@ state, and followed by ``TaskDone`` and ``EvidenceUsable``. A ``send`` that ende
 report (``input_required``, the job's normal end) applies the report to the target. Failures
 are ``TaskFailed``: ``outcome`` is Flowgentic's (``error``, ``lost``, ``cancelled``; a
 ``send``'s reply status), or ``invalid`` for a result that is not the evidence its decision
-asked for; a cancelled call's ``reason`` is ``cancelled``. It never raises: its errors are
-logged and counted in ``errors``.
+asked for; a cancelled call's ``reason`` is ``cancelled``, or ``deadline`` when the run's
+deadline cut it. It never raises: its errors are logged and counted in ``errors``. It notes each
+job whose ``send`` ended (``RunContext.ended_jobs``) for the driver's deadline.
 
 What the events carry is the trace contract in ``metrics.py``."""
 
@@ -35,7 +36,7 @@ from . import chem, clock
 from .canon import digest
 from .context import Replies, RunContext
 from .inputs import task_input
-from .metrics import send_compounds
+from .metrics import LIVE_ENDED, send_compounds
 from .prompts import WARMUP
 from .state import JobState, Refused, TargetState
 
@@ -58,10 +59,11 @@ def outcome_of(error: str | None, level: str) -> str:
     never ends within ``max_model_calls`` (``ModelCallLimitExceeded``) are both
     ``planner_invalid_output``; the model service's errors are ``planner_service_failed``. An
     executor's other failure is ``executor_failed``; a coordinator's is not a terminal outcome,
-    so the validator calls the run invalid and the error shows."""
+    so the validator calls the run invalid and the error shows. A replay's ``LiveEnded`` ends the
+    target where its live run ended it, with that outcome."""
     name, _, said = (error or "").partition(":")
     name, said = name.strip(), said.strip()
-    if name == "TargetEnd" and said:
+    if name in ("TargetEnd", "LiveEnded") and said:
         return said
     if name in ("InvalidOutput", "ModelCallLimitExceeded"):
         return "planner_invalid_output"
@@ -74,10 +76,23 @@ def outcome_of(error: str | None, level: str) -> str:
     return f"failed: {error}"
 
 
+def reason_of(error: str | None) -> str:
+    """``TargetEnded``'s reason for a target one of whose agents failed with ``error`` (as in
+    ``outcome_of``): ``LIVE_ENDED`` for a replay's ``LiveEnded``, else empty."""
+    name, _, said = (error or "").partition(":")
+    return LIVE_ENDED.format(said.strip()) if name.strip() == "LiveEnded" else ""
+
+
 def _stamp(at) -> bool:
     """Is ``at`` a time as ``clock.now()`` gives it, which an event can be dated by?"""
     kinds = {"t_mono_ns": int, "t_wall": float, "clock_domain": str, "host": str, "pid": int}
     return isinstance(at, dict) and all(isinstance(at.get(k), t) for k, t in kinds.items())
+
+
+def _cancelled(target: TargetState) -> str:
+    """A cancelled call's ``TaskFailed`` reason: ``deadline`` when the run's deadline ended its
+    target (the driver sets the outcome before it stops the agents), else ``cancelled``."""
+    return "deadline" if target.outcome == "deadline" else "cancelled"
 
 
 def _child(did: str, tool: str) -> str:
@@ -340,7 +355,7 @@ class EvidenceListener:
                 return
             reason, outcome = f"invalid result: {why}", "invalid"
         else:
-            reason = "cancelled" if outcome == "cancelled" else record.error or "failed"
+            reason = _cancelled(target) if outcome == "cancelled" else record.error or "failed"
         ctx.emit("TaskFailed", reason=reason, outcome=outcome, **who)
         if job is not None:
             job.release(tool, rec["args"]["compound"])
@@ -400,6 +415,7 @@ class EvidenceListener:
         if did is None:
             log.warning("a send record without a committed decision: %s", info.key)
             return
+        ctx.ended_jobs.add(did)  # the driver's deadline waits for it (no await until we return)
         job = ctx.jobs[did]
         target, tid = job.target, f"T{job.target.t}"
         who = {"target": tid, "level": "coordinator", "agent": tid, "decision_id": did}
@@ -411,12 +427,14 @@ class EvidenceListener:
                 log.error("the report of %s changed after it was recorded", did)
             ctx.emit("EvidenceUsable", logical_task_id=lid, payload_hash=h, **who)
         elif record.outcome == "canceled":  # stopped from outside: whoever stopped it ends it
-            ctx.emit("TaskFailed", logical_task_id=did, reason="cancelled", **who)
+            ctx.emit("TaskFailed", logical_task_id=did, reason=_cancelled(target), **who)
         else:
             if target.outcome is None:
                 said = record.reply.text if record.reply is not None else record.outcome
                 failed = record.outcome == "failed"
                 target.outcome = outcome_of(said, "executor") if failed else "executor_failed"
+                if failed and reason_of(said):
+                    ctx.reasons[tid] = reason_of(said)
             ctx.emit("TaskFailed", logical_task_id=did, reason=target.outcome, **who)
         run_id = ctx.registry.run_of(did)
         if run_id is not None and "executor" in ctx.listeners:

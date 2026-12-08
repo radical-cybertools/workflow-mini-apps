@@ -15,6 +15,8 @@ from .canon import digest
 from .metrics import (
     COORD_ID,
     EXEC_ID,
+    OWN_DEADLINE,
+    PREFIX,
     TASK_ACTIONS,
     TASK_TOOLS,
     Index,
@@ -60,6 +62,7 @@ SAME_CONFIG = "configs differ apart from the admission limit"
 SAME_DECISIONS = "decisions differ"
 SAME_TASKS = "task hashes differ"
 SAME_OUTCOMES = "outcomes differ"
+REPLAY_CUT = "replay cut by its own deadline"
 
 TERMINAL_OUTCOMES = (
     "stopped_lead",
@@ -528,6 +531,10 @@ def _tasks(run: Run) -> dict[str, tuple]:
     }
 
 
+def _named(run: Run, name: str) -> list[dict]:
+    return [e for e in run.events or [] if e.get("event_type") == PREFIX + name]
+
+
 def _differ(found: _Found, rule: str, live: dict, replay: dict, what) -> None:
     for key in sorted(set(live) | set(replay)):
         if key not in replay:
@@ -544,7 +551,13 @@ def check_pair(live: Run, replay: Run) -> Verdict:
     same committed decisions, the same tasks with the same input and evidence hashes, the same
     outcomes. Times, admission limit, delay and Flowgentic's keys may differ. The replay names
     its live run by ids, never by path, so runs can be moved: its ``replay_of`` is the live
-    run's ``run_id`` and its ``pair_id`` the live run's."""
+    run's ``run_id`` and its ``pair_id`` the live run's.
+
+    A task the live run never finished (a ``TaskFailed`` and no result: its deadline cut it, its
+    worker failed) has no evidence to compare, so the replay may have run it. A target the
+    replay's own deadline ended (``TargetEnded``'s reason ``OWN_DEADLINE``) makes the pair
+    ``incomplete`` (``REPLAY_CUT``): what the replay did is compared, not what it never got to
+    nor that target's outcome."""
     found = _Found()
     for name, run in (("live", live), ("replay", replay)):
         v = check_run(run)
@@ -578,15 +591,26 @@ def check_pair(live: Run, replay: Run) -> Verdict:
     def fields(a, b):
         return ": " + ", ".join(k for k in a if a[k] != b[k])
 
-    _differ(found, SAME_DECISIONS, logical(live), logical(replay), fields)
-    _differ(found, SAME_TASKS, _tasks(live), _tasks(replay), lambda a, b: "")
-    _differ(
-        found,
-        SAME_OUTCOMES,
-        live.manifest.get("outcomes") or {},
-        replay.manifest.get("outcomes") or {},
-        lambda a, b: f": {a} then {b}",
+    ends = _named(replay, "TargetEnded")
+    cut = {e.get("target") for e in ends if e.get("reason") == OWN_DEADLINE}
+    found.incomplete += [f"{REPLAY_CUT}: {t}" for t in sorted(cut)]
+
+    def reached(part: dict, replayed: dict) -> dict:
+        """The live run's ``part`` (by decision, task or target id) less what a cut target of
+        the replay never got to."""
+        return {k: v for k, v in part.items() if k in replayed or k.split("/")[0] not in cut}
+
+    replayed = logical(replay)
+    _differ(found, SAME_DECISIONS, reached(logical(live), replayed), replayed, fields)
+    finished = _tasks(live)
+    unfinished = {e.get("logical_task_id") for e in _named(live, "TaskFailed")} - set(finished)
+    replayed = {k: v for k, v in _tasks(replay).items() if k not in unfinished}
+    _differ(found, SAME_TASKS, reached(finished, replayed), replayed, lambda a, b: "")
+    live_out, replay_out = (
+        {t: o for t, o in (run.manifest.get("outcomes") or {}).items() if t not in cut}
+        for run in (live, replay)
     )
+    _differ(found, SAME_OUTCOMES, live_out, replay_out, lambda a, b: f": {a} then {b}")
     return found.verdict()
 
 

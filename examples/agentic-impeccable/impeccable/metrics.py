@@ -22,12 +22,17 @@ What the events must carry, besides ``target``, ``level``, ``agent``, ``t_mono_n
   ``ResultReady`` the ``payload_hash``; ``TaskDone`` the driver's ``t_admit_wall``. A cancelled
   task is a ``TaskFailed`` with ``reason="cancelled"``; a failed or cancelled ``send`` a
   ``TaskFailed`` with the ``send``'s ``decision_id`` and ``agent``, whose ``logical_task_id`` is
-  the job. A refused call reaches no runtime: a ``DecisionRejected`` and no record.
+  the job. A task or ``send`` the run's deadline cut has ``reason="deadline"``. A refused call
+  reaches no runtime: a ``DecisionRejected`` and no record.
 - A report's ``ResultReady`` comes from the ``report`` decision, at the executor level.
 - ``EvidenceUsable``: ``logical_task_id`` = the evidence id; ``decision_id`` and ``agent`` of the
   decision it answers (the task's call; for a report, the ``send``), so ``agent`` is the agent
   it is delivered to; ``payload_hash``. For a report ``outcome`` may give the agent call's
   status: ``input_required`` is a job's normal end, as ``completed`` is.
+- ``TargetEnded``: ``outcome``, the target's; ``reason`` why it ended there when the run's
+  records must say: ``OWN_DEADLINE`` for a target the run's own ``--deadline`` ended,
+  ``LIVE_ENDED`` (with the outcome) for a replay's target that ended where its live run ended
+  it, having used every recorded decision of its agent; else empty.
 
 Intervals use ``t_mono_ns`` of two events on one ``clock_domain``; otherwise they are None and
 the row says why. Nothing here writes; only ``load_run`` reads files."""
@@ -46,6 +51,9 @@ PREFIX = "impeccable."
 TASK_TOOLS = ("dock", "esmacs_cg", "ddmd_round", "esmacs_fg")
 TASK_ACTIONS = ("screen", *TASK_TOOLS)  # decisions whose child is one task
 CHILDLESS = ("stop", "report")
+# TargetEnded's reasons (the trace contract above)
+OWN_DEADLINE = "the run's own deadline passed"
+LIVE_ENDED = "replay: live ended here ({})"
 DOMAINS = "clock domains differ"
 EC4_CLOCK = "wall"  # EC4 is a wall-clock interval (driver's admission to the worker's start)
 UNITS = {
