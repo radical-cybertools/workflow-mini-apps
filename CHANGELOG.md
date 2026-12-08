@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Added
+
+- **`examples/ddsim`: DeepDriveSim's AI-steered simulation mini-app** (`workflows/miniapps_workflow`
+  at `9ff5c82`), in the shape of the other examples: `miniapp_ddsim.py` with
+  `run_miniapp`/`miniapp_workflow` and `MiniApp`, scope `ddsim`, a `config.yaml` that keeps
+  DeepDriveSim's key names in sections, and the task scripts in `tasks/`. `Replica` holds
+  DeepDriveSim's `DDSimManager` and `MiniAppsWorkflow` logic; `--backend` picks Dragon or the
+  Concurrent backend (default `$DDSIM_BACKEND`, else Dragon). On the harness's tiny config it
+  runs the same tasks, commands and kernel calls as DeepDriveSim `9ff5c82`.
+- **Equivalence harness: steered examples.** `ddsim_example` is compared as multisets, like
+  the DeepDriveSim case, in dry and real mode; its goldens are captured from this tree, as it
+  has no baseline (`run_equiv.py capture` does so for a steered example; `pair` skips it). The
+  static check covers its script, config and task scripts. Summaries replace this tree's path
+  with `<TREE>`.
+- **`tests/integration/test_ddsim_example.py`**: the campaign logic (commands, task
+  descriptions, the training trigger, retries, re-queues, prediction kills, seeding, a whole
+  campaign), with a stand-in engine; ported from DeepDriveSim's unit tests.
+
+### Changed
+
+- **README and docs:** the DeepDriveSim mini-app is listed as `examples/ddsim`, no longer only
+  as living in DeepDriveSim.
+
 ## 0.3.1 (2026-12-01)
 
 ### Changed

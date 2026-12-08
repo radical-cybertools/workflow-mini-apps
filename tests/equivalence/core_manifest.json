@@ -1,5 +1,56 @@
 {
  "examples": {
+  "ddsim_example": {
+   "edge_lines": [
+    "import argparse, asyncio, yaml, logging, os, shutil, sys",
+    "import time",
+    "from collections import OrderedDict",
+    "from pathlib import Path",
+    "",
+    "from radical.asyncflow import WorkflowEngine",
+    "from radical.asyncflow.logging import init_default_logger",
+    "",
+    "from wfMiniAPI.api import MiniApp",
+    "",
+    "# the task scripts each executable task runs (one process per task)",
+    "TASKS = Path(__file__).resolve().parent / \"tasks\"",
+    "",
+    "async def run_miniapp(cfg):",
+    "        backend = await DragonExecutionBackend()",
+    "    elif cfg[\"engine\"] == \"concurrent\":",
+    "        from rhapsody.backends import ConcurrentExecutionBackend",
+    "        backend = await ConcurrentExecutionBackend()",
+    "    else:",
+    "        raise ValueError(f\"backend {cfg['engine']!r}: expected 'dragon' or 'concurrent'\")",
+    "    flow = await WorkflowEngine.create(backend=backend)",
+    "    telemetry = await flow.start_telemetry(checkpoint_path=\"telemetry\")",
+    "    app = MiniApp(flow, telemetry)",
+    "    try:",
+    "        try:",
+    "            async with app, flow.workflow_scope(\"ddsim\"):",
+    "                await miniapp_workflow(cfg, flow, logger)",
+    "        finally:",
+    "            try:",
+    "                await flow.shutdown()",
+    "            finally:",
+    "                await telemetry.stop()",
+    "                app.verify()",
+    "    finally:",
+    "        # delete what the campaigns wrote, unless the config keeps it",
+    "        if not cfg.get(\"outputs\", {}).get(\"keep\"):",
+    "            shutil.rmtree(cfg.get(\"outputs\", {}).get(\"dir\", \"ddsim_output\"), ignore_errors=True)",
+    "",
+    "async def miniapp_workflow(cfg, flow, logger):",
+    "    asyncio.run(run_miniapp(cfg))"
+   ],
+   "segments": {
+    "core": "29655a4c74df485dfc4af84c39ecf4516547f3f7491cb7d4f9097eda3bdddb33",
+    "helpers": "526b4a7de681b4250b514449203196a45e757c5aba1331bd4fa28063bfc5df5c",
+    "main_head": "985634bf76b3fd0b13c1dd833b7ffdba2596ccfa401524a121083e86c5502de8",
+    "main_tail": "f552e3c408b2048b426835e826da23086049ff0acb9812a10eab8dd8f61028e7",
+    "prologue": "2a22799cfc60f94e244fadb4a97879a1cc3b0073f228823e021b77ff5bcaef87"
+   }
+  },
   "dragon_mpi": {
    "edge_lines": [
     "import argparse, asyncio, yaml, random, logging, os",
@@ -217,6 +268,13 @@
    "workflows/miniapps_workflow/selection.py": "8917162de40d8b7faff191aba84b21651519e681cbda4bfe845b54ff733ff2dc",
    "workflows/miniapps_workflow/simulation.py": "2fa4eae558165fafd27ee1b7c18918fc79f9162f900c661af5fd1cc5f41df842",
    "workflows/miniapps_workflow/training.py": "a21b307a2ecaff97514077fe0a3ceac76cf155570a800e460cab1df680cb0f80"
+  },
+  "ddsim_example": {
+   "examples/ddsim/config.yaml": "cfe047f6f661c20d4fdac5a61c4a75c5c2940543e4db41fae4f34709dcb62ad5",
+   "examples/ddsim/tasks/agent.py": "30a49443896a21a2927b1d0a6622f5454104ef2441be505d70ec1265e9d71ffb",
+   "examples/ddsim/tasks/selection.py": "1ae815fac0435546defe28389784ebf4f6e128908147b021f26941a5f9bd8828",
+   "examples/ddsim/tasks/simulation.py": "731159a6f375bbb4a7778a5d07df549575dda2cfba5bea23f9dbe4375301e3b5",
+   "examples/ddsim/tasks/training.py": "de24fc6e55aa134ac016d42f09400c2102195182e604e2546e4d28ecca48e6ef"
   },
   "tutorial": {
    "examples/Tutorial/tasks/active_learn.py": "6e8f14e37321e40f1955c2a5167f5998d9dd6a0961a3aeb6a3221024c2aa0f74",

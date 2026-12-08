@@ -14,15 +14,16 @@ Workflow Mini-app facilitate experimentation and helps understand workflow (dist
 |---|---|
 | `src/wfMiniAPI/` | The Python package: emulation kernels (`wfMiniAPI.kernels`, also importable as `wfMiniAPI.kernel`) |
 | `cpp/include/wfMiniAPI/` | Header-only C++ kernels |
-| `examples/` | Workflow mini-apps on AsyncFlow and RHAPSODY: `motif_2`, `motif_3`, `motif_4`, `motif_6`, `dragon-mpi`; `agentic-screening`, populations of agents on the AUTONMI framework (installed separately); standalone task scripts in `tutorial/` |
+| `examples/` | Workflow mini-apps on AsyncFlow and RHAPSODY: `motif_2`, `motif_3`, `motif_4`, `motif_6`, `ddsim`, `dragon-mpi`; `agentic-screening`, populations of agents on the AUTONMI framework (installed separately); standalone task scripts in `tutorial/` |
 | `examples/legacy/exalearn/` | The Neutron Diffraction (InverseProblem) mini-app on the old RADICAL-Pilot API; kept for reference, not maintained |
 | `benchmarks/` | CUDA micro-benchmarks |
 | `tools/` | `plot_run.py` (plot a run's telemetry), `validate_node.sh` (validation on an HPC node), `analyze/` (result-analysis helpers) |
 | `docs/` | Documentation (MkDocs) |
 | `tests/` | Unit tests and the workflow equivalence harness |
 
-The AI-steered simulation mini-app (formerly `DeepDriveMD` here) now lives in
-[DeepDriveSim](https://github.com/radical-collaboration/DeepDriveSim) (`workflows/miniapps_workflow`).
+The AI-steered simulation mini-app of
+[DeepDriveSim](https://github.com/radical-collaboration/DeepDriveSim)
+(`workflows/miniapps_workflow`) is also here, as `examples/ddsim`.
 
 ## Installation
 

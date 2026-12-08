@@ -1,0 +1,39 @@
+# Tiny inputs for the equivalence harness: same keys as examples/ddsim/config.yaml.
+# Chosen so the steering does not depend on timing: each campaign trains once, after
+# all its sims are done (train_every_n_sims = total_num_sim), seeds no new sims
+# (max_total_sims = total_num_sim) and cancels none for resources.  When training
+# starts while a sim still runs, the number of tasks varies from run to run.  The
+# steering paths (re-queue, prediction kills, seeding, retries) are covered by
+# tests/integration/test_ddsim_example.py instead.
+debug: false
+campaign:
+  num_replicas:             2
+  total_num_sim:            3
+  max_total_sims:           3
+  sims_per_selection:       1
+  max_sim_batch:            2
+  training_cores:           1
+  free_resources_for_train: false
+  train_every_n_sims:       3
+  miniapps_data_ready:      2
+  prediction_threshold:     0.5
+  max_retries:              2
+  sleep_time:               1
+simulation:
+  phase:    0
+  num_step: 2
+training:
+  num_epochs: 2
+prediction:
+  num_mult: 1
+dragon:
+  gpus_per_node: 4
+  gpu_id:        0
+executable: ""
+sim_executable: ""
+train_executable: ""
+predict_executable: ""
+selection_executable: ""
+outputs:
+  dir: ddsim_output
+  keep: true

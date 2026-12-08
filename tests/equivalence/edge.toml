@@ -142,6 +142,13 @@ allow_added = [
 id = "dragon_mpi"
 path = "examples/dragon-mpi/miniapp_rhapsody.py"
 
+# DDSim (2026-12-05): DeepDriveSim's MiniApps workflow (9ff5c82) as an example. New, so
+# it has no baseline: the manifest records it as added, and later core changes show up.
+# Its Replica class (the campaign) is in "helpers"; its backend choice is edge.
+[[example]]
+id = "ddsim_example"
+path = "examples/ddsim/miniapp_ddsim.py"
+
 [[example_segment]]
 name = "helpers"
 start_at = ['^class Timer']
@@ -180,6 +187,17 @@ paths = [
   "examples/motif_4/config.yaml",
   "examples/motif_6/config.yaml",
   "examples/dragon-mpi/config.yaml",
+]
+
+[[whole]]
+id = "ddsim_example"              # the DDSim example's config and task scripts
+root = "repo"
+paths = [
+  "examples/ddsim/config.yaml",
+  "examples/ddsim/tasks/simulation.py",
+  "examples/ddsim/tasks/training.py",
+  "examples/ddsim/tasks/agent.py",
+  "examples/ddsim/tasks/selection.py",
 ]
 
 [[whole]]

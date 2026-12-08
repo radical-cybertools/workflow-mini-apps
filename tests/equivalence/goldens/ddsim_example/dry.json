@@ -1,0 +1,2918 @@
+{
+ "call_names": [
+  [
+   {
+    "comp": "executable",
+    "name": "prediction"
+   },
+   2
+  ],
+  [
+   {
+    "comp": "executable",
+    "name": "selection"
+   },
+   2
+  ],
+  [
+   {
+    "comp": "executable",
+    "name": "simulation"
+   },
+   6
+  ],
+  [
+   {
+    "comp": "executable",
+    "name": "training"
+   },
+   2
+  ]
+ ],
+ "commands": [
+  [
+   {
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/agent.py --data_root_dir ddsim_output/min1/sim_output --model_dir ddsim_output/min1/model_output/predict --instance_index 1 --iteration 1 --phase 0 --num_epochs 2 --num_mult_outlier 1 --num_mult 1 --output_file ddsim_output/min1/predictions.yaml",
+    "name": "prediction"
+   },
+   1
+  ],
+  [
+   {
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/agent.py --data_root_dir ddsim_output/min2/sim_output --model_dir ddsim_output/min2/model_output/predict --instance_index 1 --iteration 1 --phase 0 --num_epochs 2 --num_mult_outlier 1 --num_mult 1 --output_file ddsim_output/min2/predictions.yaml",
+    "name": "prediction"
+   },
+   1
+  ],
+  [
+   {
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/selection.py --data_root_dir ddsim_output/min1/sim_output --instance_index 1 --phase 0",
+    "name": "selection"
+   },
+   1
+  ],
+  [
+   {
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/selection.py --data_root_dir ddsim_output/min2/sim_output --instance_index 1 --phase 0",
+    "name": "selection"
+   },
+   1
+  ],
+  [
+   {
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir ddsim_output/min1/sim_output --instance_index 0 --phase 0 --num_step 2 ",
+    "name": "simulation"
+   },
+   1
+  ],
+  [
+   {
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir ddsim_output/min1/sim_output --instance_index 1 --phase 0 --num_step 2 ",
+    "name": "simulation"
+   },
+   1
+  ],
+  [
+   {
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir ddsim_output/min1/sim_output --instance_index 2 --phase 0 --num_step 2 ",
+    "name": "simulation"
+   },
+   1
+  ],
+  [
+   {
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir ddsim_output/min2/sim_output --instance_index 0 --phase 0 --num_step 2 ",
+    "name": "simulation"
+   },
+   1
+  ],
+  [
+   {
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir ddsim_output/min2/sim_output --instance_index 1 --phase 0 --num_step 2 ",
+    "name": "simulation"
+   },
+   1
+  ],
+  [
+   {
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir ddsim_output/min2/sim_output --instance_index 2 --phase 0 --num_step 2 ",
+    "name": "simulation"
+   },
+   1
+  ],
+  [
+   {
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/training.py --data_root_dir ddsim_output/min1/sim_output --model_dir ddsim_output/min1/model_output/train --instance_index 1 --phase 0 --num_epochs 2",
+    "name": "training"
+   },
+   1
+  ],
+  [
+   {
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/training.py --data_root_dir ddsim_output/min2/sim_output --model_dir ddsim_output/min2/model_output/train --instance_index 1 --phase 0 --num_epochs 2",
+    "name": "training"
+   },
+   1
+  ]
+ ],
+ "error_tail": null,
+ "exit_code": 0,
+ "files": [],
+ "manager_kernels": [],
+ "mode": "dry",
+ "script_traces": [
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "ddsim_output/min1/sim_output",
+     "--instance_index",
+     "0",
+     "--phase",
+     "0",
+     "--num_step",
+     "2"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/sim_output/phase0/ckpt/",
+       "filename_suffix": 0,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "filename_suffix": 0,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "filename_suffix": 0,
+       "num_bytes": 6000000
+      },
+      "name": "readNonMPI",
+      "outcome": "dry"
+     }
+    ],
+    "script": "simulation.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "ddsim_output/min1/sim_output",
+     "--instance_index",
+     "1",
+     "--phase",
+     "0",
+     "--num_step",
+     "2"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/sim_output/phase0/ckpt/",
+       "filename_suffix": 1,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 6000000
+      },
+      "name": "readNonMPI",
+      "outcome": "dry"
+     }
+    ],
+    "script": "simulation.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "ddsim_output/min1/sim_output",
+     "--instance_index",
+     "1",
+     "--phase",
+     "0"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 6000000
+      },
+      "name": "readNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     }
+    ],
+    "script": "selection.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "ddsim_output/min1/sim_output",
+     "--instance_index",
+     "2",
+     "--phase",
+     "0",
+     "--num_step",
+     "2"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/sim_output/phase0/ckpt/",
+       "filename_suffix": 2,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "filename_suffix": 2,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "filename_suffix": 2,
+       "num_bytes": 6000000
+      },
+      "name": "readNonMPI",
+      "outcome": "dry"
+     }
+    ],
+    "script": "simulation.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "ddsim_output/min1/sim_output",
+     "--model_dir",
+     "ddsim_output/min1/model_output/predict",
+     "--instance_index",
+     "1",
+     "--iteration",
+     "1",
+     "--phase",
+     "0",
+     "--num_epochs",
+     "2",
+     "--num_mult_outlier",
+     "1",
+     "--num_mult",
+     "1",
+     "--output_file",
+     "ddsim_output/min1/predictions.yaml"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "seconds": 20.0
+      },
+      "name": "sleep",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 0
+      },
+      "name": "readNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1254400
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        100
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        100
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/model_output/predict/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     }
+    ],
+    "script": "agent.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "ddsim_output/min1/sim_output",
+     "--model_dir",
+     "ddsim_output/min1/model_output/train",
+     "--instance_index",
+     "1",
+     "--phase",
+     "0",
+     "--num_epochs",
+     "2"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/sim_output/phase0/ckpt/",
+       "filename_suffix": 1,
+       "num_bytes": 0
+      },
+      "name": "readNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "seconds": 20.0
+      },
+      "name": "sleep",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1254400
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min1/model_output/train/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     }
+    ],
+    "script": "training.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "ddsim_output/min2/sim_output",
+     "--instance_index",
+     "0",
+     "--phase",
+     "0",
+     "--num_step",
+     "2"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/sim_output/phase0/ckpt/",
+       "filename_suffix": 0,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "filename_suffix": 0,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "filename_suffix": 0,
+       "num_bytes": 6000000
+      },
+      "name": "readNonMPI",
+      "outcome": "dry"
+     }
+    ],
+    "script": "simulation.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "ddsim_output/min2/sim_output",
+     "--instance_index",
+     "1",
+     "--phase",
+     "0",
+     "--num_step",
+     "2"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/sim_output/phase0/ckpt/",
+       "filename_suffix": 1,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 6000000
+      },
+      "name": "readNonMPI",
+      "outcome": "dry"
+     }
+    ],
+    "script": "simulation.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "ddsim_output/min2/sim_output",
+     "--instance_index",
+     "1",
+     "--phase",
+     "0"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 6000000
+      },
+      "name": "readNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     }
+    ],
+    "script": "selection.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "ddsim_output/min2/sim_output",
+     "--instance_index",
+     "2",
+     "--phase",
+     "0",
+     "--num_step",
+     "2"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/sim_output/phase0/ckpt/",
+       "filename_suffix": 2,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "filename_suffix": 2,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "filename_suffix": 2,
+       "num_bytes": 6000000
+      },
+      "name": "readNonMPI",
+      "outcome": "dry"
+     }
+    ],
+    "script": "simulation.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "ddsim_output/min2/sim_output",
+     "--model_dir",
+     "ddsim_output/min2/model_output/predict",
+     "--instance_index",
+     "1",
+     "--iteration",
+     "1",
+     "--phase",
+     "0",
+     "--num_epochs",
+     "2",
+     "--num_mult_outlier",
+     "1",
+     "--num_mult",
+     "1",
+     "--output_file",
+     "ddsim_output/min2/predictions.yaml"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "seconds": 20.0
+      },
+      "name": "sleep",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 0
+      },
+      "name": "readNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1254400
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        100
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        100
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/model_output/predict/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     }
+    ],
+    "script": "agent.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "ddsim_output/min2/sim_output",
+     "--model_dir",
+     "ddsim_output/min2/model_output/train",
+     "--instance_index",
+     "1",
+     "--phase",
+     "0",
+     "--num_epochs",
+     "2"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/sim_output/phase0/ckpt/",
+       "filename_suffix": 1,
+       "num_bytes": 0
+      },
+      "name": "readNonMPI",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "seconds": 20.0
+      },
+      "name": "sleep",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1254400
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "generateRandomNumber",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        100,
+        12544
+       ],
+       "size_b": [
+        12544,
+        128
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 1605632
+      },
+      "name": "axpy",
+      "outcome": "dry"
+     },
+     {
+      "args": {
+       "data_root_dir": "ddsim_output/min2/model_output/train/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "dry"
+     }
+    ],
+    "script": "training.py"
+   },
+   1
+  ]
+ ],
+ "workflow": "ddsim_example"
+}

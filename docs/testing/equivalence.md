@@ -34,6 +34,10 @@ flowchart LR
 - **DeepDriveSim** runs in real mode only: its steering waits for files that dry mode
   would not write. It is compared as multisets (task kinds, commands, per-script kernel
   traces), because its steering order is timing-dependent.
+- **ddsim** (`ddsim_example`, a *steered* example) is compared the same way, in both
+  modes. Its tiny config is chosen so the steering does not depend on timing (each
+  campaign trains once, after all its simulations); with other configs the number of
+  tasks varies from run to run.
 
 ## The shim (`shim/sitecustomize.py`)
 
@@ -69,3 +73,22 @@ the examples since, to a copy of the export (`.equiv-work/wfmini-baseline`) and 
 that copy when the patch changes. The export itself stays as made above.
 
 Tests that need an export are skipped when it is missing.
+
+### The ddsim example
+
+`examples/ddsim` came after the baseline, so it has none: `capture` records its goldens
+from this tree, and they guard it against later changes. `pair` skips it.
+
+```shell
+python tests/equivalence/run_equiv.py capture --workflow ddsim_example
+```
+
+It is a port of DeepDriveSim's MiniApps workflow. To compare it with a DeepDriveSim tree,
+run that tree's workflow on the equivalent flat config (the same values as
+`configs/ddsim_example.tiny.yaml`, with DeepDriveSim's key names and
+`home_dir: "ddsim_output"`) through `harness.run("ddsim", "real", config=...)`, with
+`WFMINI_EQUIV_DDSIM` set to the tree, and compare its `commands`, `script_traces` and
+`manager_kernels` with the ddsim golden, after replacing
+`<DDSIM>/workflows/miniapps_workflow/` with `<TREE>/examples/ddsim/tasks/`. At
+DeepDriveSim `9ff5c82` all three are identical; `call_names` differ only by
+DeepDriveSim's `@flow.block` around each campaign.

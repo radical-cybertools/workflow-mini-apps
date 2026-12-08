@@ -57,12 +57,13 @@ DRAGON = Path(os.environ.get("WFMINI_EQUIV_DRAGON", PYTHON.parent / "dragon"))
 @dataclass(frozen=True)
 class Workflow:
     name: str
-    kind: str  # "example" | "ddsim" | "tutorial"
+    kind: str  # "example" | "steered" | "ddsim" | "tutorial"
     script: str  # path relative to its root
     config: str | None = None  # tiny config in configs/
     args: tuple[str, ...] = ()
     modes: tuple[str, ...] = ("dry", "real")
     scripts: tuple[tuple[str, tuple[str, ...]], ...] = field(default=())
+    scope: str | None = None  # the MiniApp workflow scope, when it is not the name
 
 
 EXAMPLES = {
@@ -72,6 +73,13 @@ EXAMPLES = {
     "motif_4": "examples/motif_4/miniapp_async.py",
     "motif_6": "examples/motif_6/miniapp_adaptive.py",
     "dragon_mpi": "examples/dragon-mpi/miniapp_rhapsody.py",
+}
+
+# Examples whose steering is timing-dependent (executable tasks, polling): compared as
+# multisets like the DeepDriveSim case, but run from this tree.  They have no baseline:
+# their goldens are captured from the example itself (docs/testing/equivalence.md).
+STEERED_EXAMPLES = {
+    "ddsim_example": "examples/ddsim/miniapp_ddsim.py",
 }
 
 # Examples whose agents run on the AUTONMI framework, installed separately: the contract check
@@ -145,6 +153,14 @@ WORKFLOWS: dict[str, Workflow] = {
         )
         for name, path in EXAMPLES.items()
     },
+    "ddsim_example": Workflow(
+        "ddsim_example",
+        "steered",
+        STEERED_EXAMPLES["ddsim_example"],
+        config="ddsim_example.tiny.yaml",
+        args=("--config", "cfg.yaml"),
+        scope="ddsim",
+    ),
     "ddsim": Workflow(
         "ddsim",
         "ddsim",
@@ -355,7 +371,8 @@ def _norm(value):
         for root in (DDSIM_BASELINE, DDSIM_INTEGRATED):
             value = value.replace(str(root), "<DDSIM>")
         value = value.replace(str(PYTHON), "<PYTHON>")
-        return _TMP_RE.sub("<RUN>", value)
+        # after the run-directory paths, which also lie under the tree
+        return _TMP_RE.sub("<RUN>", value).replace(str(TREE), "<TREE>")
     if isinstance(value, list):
         return [_norm(v) for v in value]
     if isinstance(value, dict):
@@ -467,6 +484,8 @@ def summarise(
             {"script": Path(p["argv"][0]).name, "kernels": p["manager_kernels"]}
             for p in sorted(processes, key=lambda p: Path(p["argv"][0]).name)
         ]
+    elif workflow.kind == "steered":  # timing-dependent steering, like ddsim
+        summary.update(_ddsim_summary(processes, manager_script=Path(workflow.script).name))
     else:  # ddsim: conditional equivalence (timing-dependent steering)
         summary.update(_ddsim_summary(processes))
     violations = sorted({v for p in processes for v in p["violations"]})
@@ -528,8 +547,8 @@ def _parallel_summary(workflow: Workflow, processes: list[dict], exit_code: int)
     }
 
 
-def _ddsim_summary(processes: list[dict]) -> dict:
-    manager = next(p for p in processes if p["argv"][0].endswith("run_workflow.py"))
+def _ddsim_summary(processes: list[dict], manager_script: str = "run_workflow.py") -> dict:
+    manager = next(p for p in processes if p["argv"][0].endswith(manager_script))
     tasks = [p for p in processes if p is not manager]
 
     commands = [

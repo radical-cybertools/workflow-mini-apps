@@ -71,5 +71,6 @@ the run and checks the result.
 | run on an HPC allocation | [Run on HPC](hpc.md) |
 | fix an error or an incomplete report | [Troubleshooting](troubleshooting.md) |
 
-The AI-steered simulation mini-app lives in its own repository,
-[DeepDriveSim](https://github.com/radical-collaboration/DeepDriveSim).
+The AI-steered simulation mini-app of
+[DeepDriveSim](https://github.com/radical-collaboration/DeepDriveSim) is the
+[ddsim example](examples.md#ddsim-ai-steered-simulations).

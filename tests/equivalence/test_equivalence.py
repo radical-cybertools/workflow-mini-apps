@@ -65,7 +65,7 @@ def test_matches_golden(name, mode):
         # replica @flow.block ids: only the innermost id is recorded (UP-17)
         assert scopes and all(s and s.startswith("block.") for s in scopes), scopes
     else:
-        assert scopes == {name}, scopes
+        assert scopes == {harness.WORKFLOWS[name].scope or name}, scopes
 
 
 MOTIFS = ["motif_2", "motif_3_simple", "motif_3_parallel", "motif_4", "motif_6"]

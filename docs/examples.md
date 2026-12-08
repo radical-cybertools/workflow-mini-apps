@@ -19,6 +19,7 @@ awaits the first tasks, then creates the next ones, often based on their results
 | [motif_3](#motif_3-inverse-design) | inverse design | 6 |
 | [motif_4](#motif_4-digital-replica) | a digital replica | 105 |
 | [motif_6](#motif_6-adaptive-training) | adaptive training (hyperparameter search) | varies |
+| [ddsim](#ddsim-ai-steered-simulations) | an AI-steered ensemble of simulations (DeepDriveSim) | varies |
 | [dragon-mpi](#dragon-mpi-mpi-tasks) | a pipeline of MPI tasks | 4 |
 | [agentic-screening](#agentic-screening-a-campaign-of-agents) | a materials-screening campaign of AI agents | varies |
 
@@ -134,6 +135,39 @@ flowchart TD
 ```shell
 cd examples/motif_6 && dragon -s miniapp_adaptive.py
 ```
+
+## ddsim: AI-steered simulations
+
+`examples/ddsim/miniapp_ddsim.py`, scope `ddsim`. DeepDriveSim's MiniApps workflow: an
+ensemble of simulations steered by a model. Each campaign (replica) runs simulations from
+a queue, at most `max_sim_batch` at once. Once `train_every_n_sims` new simulations have
+completed, it trains a model, runs selection, which queues new simulations, and scores
+the simulations with a prediction task: running simulations that score below
+`prediction_threshold` are cancelled. The first training run can cancel running
+simulations to free their slots (`free_resources_for_train`); they run again later.
+`num_replicas` campaigns run side by side. Every task is an executable task: a process
+running a script in `examples/ddsim/tasks/`.
+
+```mermaid
+flowchart TD
+    Q["queue: total_num_sim simulations"] --> S["simulate × up to max_sim_batch"]
+    S -.->|"train_every_n_sims new<br/>simulations completed"| T["train"]
+    T --> L["select: queue sims_per_selection<br/>new simulations"]
+    L -.-> P["predict: score the simulations"]
+    P -.->|"score below<br/>prediction_threshold"| C["cancel running simulation"]
+    P -.-> D{"All simulations<br/>completed, cancelled<br/>or failed?"}
+    D -- no --> S
+    D -- yes --> X["stop"]
+```
+
+```shell
+cd examples/ddsim && dragon -s miniapp_ddsim.py
+python miniapp_ddsim.py --backend concurrent     # on a laptop, without Dragon
+```
+
+When a simulation still runs as training starts, whether it is cancelled, and how many
+times training runs, depend on timing, so the number of tasks varies from run to run.
+Its README maps DeepDriveSim's config keys to this example's `config.yaml`.
 
 ## dragon-mpi: MPI tasks
 

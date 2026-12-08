@@ -1,0 +1,49 @@
+# DDSim mini-app: AI-steered ensemble of simulations (from DeepDriveSim
+# workflows/miniapps_workflow at 9ff5c82). Key names follow DeepDriveSim's config,
+# grouped by what they control; see README.md for the mapping.
+
+debug: false                    # true: log every submit, prediction and training step
+
+campaign:
+  num_replicas:             4   # independent campaigns run side by side in one engine
+  total_num_sim:            10  # simulations queued at the start of each campaign
+  max_total_sims:           30  # hard cap on simulations, including the ones selection seeds
+  sims_per_selection:       2   # new simulations queued after each training round
+  max_sim_batch:            4   # simulations running at once
+  training_cores:           1   # slots kept for training; free_resources_for_train cancels this many sims
+  free_resources_for_train: true  # cancel (and re-queue) running sims when training starts
+                                  # (Concurrent backend; no effect on Dragon placement)
+  train_every_n_sims:       4   # new completed simulations since the last training run before retraining
+  miniapps_data_ready:      4   # completed simulations before the campaign signals it is ready;
+                                # does not start training (see train_every_n_sims)
+  prediction_threshold:     0.5 # running simulations scored below this are cancelled
+  max_retries:              2   # re-runs of a failed simulation before it counts as failed
+  sleep_time:               20  # seconds between checks for training data
+
+simulation:
+  phase:    0
+  num_step: 100                 # steps per simulation; the early checkpoint is written at 10%
+
+training:
+  num_epochs: 100
+
+prediction:
+  num_mult: 1
+
+# Dragon only: GPU placement of the tasks on a node
+dragon:
+  gpus_per_node: 4              # GPUs on the node
+  gpu_id:        0              # GPU for training and prediction; simulations use the others
+
+# Python interpreter for the task scripts in tasks/; empty uses the one running this script.
+# The *_executable keys override it per task.
+executable: ""
+sim_executable: ""
+train_executable: ""
+predict_executable: ""
+selection_executable: ""
+
+# what the run writes: one directory per campaign under outputs.dir
+outputs:
+  dir: ddsim_output
+  keep: false                   # true keeps outputs.dir after the run; false deletes it

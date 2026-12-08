@@ -1,6 +1,7 @@
 """Run workflows under the equivalence shim and capture or check goldens.
 
 python tests/equivalence/run_equiv.py capture [--workflow W] [--mode M]   # on the baseline
+                                                                        # (steered: this tree)
 python tests/equivalence/run_equiv.py check   [--workflow W] [--mode M] [--keep]
 WFMINI_EQUIV_BACKEND=dragon python tests/equivalence/run_equiv.py pair [--workflow W] [--mode M]
 
@@ -23,6 +24,8 @@ def selected(args) -> list[tuple[str, str]]:
     names = [args.workflow] if args.workflow else list(harness.WORKFLOWS)
     if args.action == "pair":  # task scripts only: nothing runs on a backend
         names = [n for n in names if harness.WORKFLOWS[n].kind != "tutorial"]
+        # no baseline to pair a steered example with
+        names = [n for n in names if harness.WORKFLOWS[n].kind != "steered"]
     if not harness.DDSIM_BASELINE.exists():  # a local export, absent in CI (as in pytest)
         for name in [n for n in names if harness.WORKFLOWS[n].kind == "ddsim"]:
             print(f"{name:18s}      skipped: no DeepDriveSim export at {harness.DDSIM_BASELINE}")
@@ -49,7 +52,9 @@ def main(argv: list[str]) -> int:
     failed = 0
     for name, mode in selected(args):
         keep = harness.WORK / "last" / f"{name}.{mode}" if args.keep else None
-        summary = harness.run(name, mode, keep=keep, baseline=args.action == "capture")
+        # a steered example has no baseline: its golden is captured from this tree
+        on_baseline = args.action == "capture" and harness.WORKFLOWS[name].kind != "steered"
+        summary = harness.run(name, mode, keep=keep, baseline=on_baseline)
         golden = harness.golden_path(name, mode)
         if args.action == "capture":
             harness.dump(summary, golden)
@@ -106,7 +111,7 @@ def telemetry_problem(name: str, facts: dict) -> str | None:
     expected = (
         bool(scopes) and all(s and s.startswith("block.") for s in scopes)
         if harness.WORKFLOWS[name].kind == "ddsim"
-        else scopes == {name}
+        else scopes == {harness.WORKFLOWS[name].scope or name}
     )
     return None if expected else f"TELEMETRY task-span scopes {sorted(map(str, scopes))}"
 
