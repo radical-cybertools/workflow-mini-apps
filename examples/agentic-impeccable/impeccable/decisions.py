@@ -29,14 +29,13 @@ class DecisionLog:
         self.path = Path(path)
         self._records = []
         if self.path.exists():
-            self.read(self.path)  # refuses a damaged middle line before anything is cut
+            self._records = self.read(self.path)  # refuses a damaged line before anything is cut
             self._drop_torn_tail()
-            self._records = self.read(self.path)
         self._seen = {r["key"] for r in self._records}
 
     def _drop_torn_tail(self) -> None:
-        """Cut bytes after the last newline: a record a crash left half written was never
-        committed, and the next append must not run on to it."""
+        """Cut bytes after the last newline, as ``read`` ignores them: a record is committed only
+        once its newline is written, and the next append must not run on to a fragment."""
         data = self.path.read_bytes()
         end = data.rfind(b"\n") + 1
         if end == len(data):
@@ -66,9 +65,11 @@ class DecisionLog:
 
     @staticmethod
     def read(path) -> list[dict]:
-        """All records. A torn last line (no newline, invalid JSON) is skipped; an invalid line
-        anywhere else raises ValueError naming its number."""
-        lines = Path(path).read_text(encoding="utf-8").split("\n")
+        """The committed records. A line is committed only when it ends with a newline, which
+        ``append`` writes with the record in one write before fsync; bytes after the last
+        newline are never a record, whether or not they parse. An invalid committed line raises
+        ValueError naming its number."""
+        *lines, _unterminated = Path(path).read_text(encoding="utf-8").split("\n")
         out = []
         for n, line in enumerate(lines, 1):
             if not line.strip():
@@ -76,7 +77,5 @@ class DecisionLog:
             try:
                 out.append(json.loads(line))
             except json.JSONDecodeError as exc:
-                if n == len(lines):  # the piece after the last newline: torn by a crash
-                    continue
                 raise ValueError(f"{path}: line {n} is not valid JSON") from exc
         return out

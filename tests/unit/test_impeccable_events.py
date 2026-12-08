@@ -119,6 +119,17 @@ def test_append_after_a_torn_tail_keeps_both_records(tmp_path):
     assert again.seen("k0") and again.seen("k1")
 
 
+def test_unterminated_valid_last_line_is_not_a_record(tmp_path):
+    path = tmp_path / "d.jsonl"
+    path.write_text(json.dumps(rec(0)) + "\n" + json.dumps(rec(1)))  # no final newline
+    assert [r["decision_id"] for r in DecisionLog.read(path)] == ["T0/d0"]
+    log = DecisionLog(path)
+    assert [r["decision_id"] for r in log.records()] == ["T0/d0"]
+    assert log.seen("k0") and not log.seen("k1")
+    log.append(rec(2))
+    assert [r["decision_id"] for r in DecisionLog.read(path)] == ["T0/d0", "T0/d2"]
+
+
 def test_decision_log_refuses_a_record_missing_a_key(tmp_path):
     log = DecisionLog(tmp_path / "d.jsonl")
     bad = rec()
