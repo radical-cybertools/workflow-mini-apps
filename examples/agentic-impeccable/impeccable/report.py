@@ -290,7 +290,10 @@ def _notes(runs: list[dict]) -> list[str]:
         "`barrier_wait`, one value per reply, on the reply's first decision.",
         "- EW1 runs from the first task's start to the last task's end: its result "
         "(`ResultReady`), or the `TaskFailed` of a task that started and gave none (cut or "
-        "failed). A task cut before its `WorkerStarted` was traced does not move it.",
+        "failed). The trace records no start for a task cut, cancelled or failed while running "
+        "(it has no `WorkerStarted`), so such a task does not end EW1: in a run cut by its own "
+        "deadline, EW1 ends at the last task that returned a result or had started and failed, "
+        "and can be shorter than the time the workers were busy.",
         "- runs.csv counts the tasks that gave no result by how they ended: `tasks_failed` (the "
         "worker raised or was lost), `tasks_invalid`, `tasks_cancelled`, `tasks_cut_deadline` "
         "(the run's own deadline).",

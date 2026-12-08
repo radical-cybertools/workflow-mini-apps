@@ -464,11 +464,14 @@ def _targets(run: Run, ix: Index) -> list[str]:
 def run_metrics(run: Run) -> dict:
     """The paper's per-run metric IDs (units in ``UNITS``): EW1 (first task start to last task
     end: a task's ``ResultReady``, or, for a task that started and gave none, cut or failed,
-    its ``TaskFailed``) with EW1_run (``RunStarted`` to the last ``TargetEnded``) beside it;
-    ER3 from ``run.json``'s allocation × the run's wall time, None without an allocation; per
-    target A2 (``RunStarted`` to its accepted ``stop``) and A8 (coordinator decisions through
-    that stop), with its tasks counted beside (A8_tasks), None for a target with no stop.
-    ``unavailable`` names each metric whose inputs are missing or on different clock domains."""
+    its ``TaskFailed``; the trace records no start, no ``WorkerStarted``, for a task cut,
+    cancelled or failed while running, so such a task does not end EW1, and in a run cut by its
+    own deadline EW1 can be shorter than the time the workers were busy) with EW1_run
+    (``RunStarted`` to the last ``TargetEnded``) beside it; ER3 from ``run.json``'s allocation
+    × the run's wall time, None without an allocation; per target A2 (``RunStarted`` to its
+    accepted ``stop``) and A8 (coordinator decisions through that stop), with its tasks counted
+    beside (A8_tasks), None for a target with no stop. ``unavailable`` names each metric whose
+    inputs are missing or on different clock domains."""
     ix = Index(run)
     why: dict[str, str] = {}
     out: dict = {}

@@ -28,8 +28,11 @@ Per decision, at both levels (``metrics.decision_rows``, in seconds):
 Per run:
 
 - EW1: the first task's start to the last task's end: its result (``ResultReady``), or, for a
-  task that started and gave none (cut or failed), its ``TaskFailed``; ``EW1_run``:
-  ``RunStarted`` to the last ``TargetEnded``.
+  task that started and gave none (cut or failed), its ``TaskFailed``. The trace records no
+  start (no ``WorkerStarted``) for a task cut, cancelled or failed while running, so such a
+  task does not end EW1: in a run cut by its own deadline, EW1 ends at the last task that
+  returned a result or had started and failed, and can be shorter than the time the workers
+  were busy. ``EW1_run``: ``RunStarted`` to the last ``TargetEnded``.
 - ER3: the allocation's CPUs (core-hours) and GPUs (accelerator-hours) × the run's window,
   run.json's ``t_start`` to ``ended``, × the run's share of the reservation: runs that share
   one (the same ``job_id`` on the same ``node``) are counted once, each charged ``1/k`` of the

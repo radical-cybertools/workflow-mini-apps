@@ -882,6 +882,17 @@ def test_ew1_ends_at_a_started_task_that_was_cut():
     assert row["ew1_s"] == pytest.approx(0.187)  # 12 to the cut at 199
 
 
+def test_report_says_which_task_ends_ew1_cannot_see():
+    """W1: the report's EW1 note states the limitation: the trace records no start for a task
+    cut, cancelled or failed while running, so such a task does not end EW1, and a run cut by
+    its own deadline can have an EW1 shorter than its workers were busy."""
+    report = analyze.report([entry(hand_run())])
+    note = next(line for line in report.splitlines() if line.startswith("- EW1 "))
+    assert "records no start for a task cut, cancelled or failed while running" in note
+    assert "does not end EW1" in note
+    assert "shorter than the time the workers were busy" in note
+
+
 def test_task_ends_counted_by_reason():
     """M8: runs.csv tells a failure from a cancellation and from a cut by the run's deadline;
     a send's TaskFailed is not a task's."""
