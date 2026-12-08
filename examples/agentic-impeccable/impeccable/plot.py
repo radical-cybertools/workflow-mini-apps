@@ -17,9 +17,12 @@ extra) is imported when a figure is drawn, so the values can be had without it.
 """
 
 import csv
+import logging
 from pathlib import Path
 
 from .validate import PASSING
+
+log = logging.getLogger(__name__)
 
 TABLES = ("decisions.csv", "runs.csv", "pairs.csv", "metrics.csv")
 LANES = ("coordinator", "ML1", "S1", "S3-CG", "S2", "S3-FG")
@@ -155,17 +158,28 @@ def timeline_rows(decisions, runs, pairs=(), metrics=(), *, live=None, replay=No
     """One row per decision of the picked runs, target by target, live before its replay:
     the lane it is drawn in, the lane of what it started, and its evidence, commitment,
     start and end in seconds since its run's start (end: a task's result ready; a send's
-    report usable at the coordinator)."""
+    report usable at the coordinator). A decision with no lane (an action the figure does not
+    know, or a report of an unknown stage) is left out, and a warning says how many."""
     roles = dict(zip(pick(runs, live, replay), ("live", "replay"), strict=True))
     mine = [d for d in decisions if d["run_id"] in roles]
-    out = []
+    out, left_out = [], []
     for target in sorted({d["target"] for d in mine}, key=_natural):
         for role in ("live", "replay"):
-            out += [
-                _timeline_row(role, d)
-                for d in mine
-                if d["target"] == target and roles[d["run_id"]] == role
-            ]
+            for d in mine:
+                if d["target"] != target or roles[d["run_id"]] != role:
+                    continue
+                row = _timeline_row(role, d)
+                drawn = row["action"] in ACTION_MARK or row["action"] in TASK_LANE
+                if drawn and row["lane"] in LANES:
+                    out.append(row)
+                else:
+                    known = f"{row['action']} of stage '{d['stage']}'"
+                    left_out.append(known if drawn else row["action"])
+    if left_out:
+        k, what = len(left_out), ", ".join(sorted(set(left_out)))
+        log.warning(
+            "%d decision%s with no lane left out of the timeline (%s)", k, "s" * (k != 1), what
+        )
     return out
 
 
@@ -268,6 +282,7 @@ def _bands(rows):
 
 def _draw_timeline(plt, rows, path: Path) -> Path:
     from matplotlib.collections import LineCollection
+    from matplotlib.legend_handler import HandlerTuple
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
 
@@ -334,19 +349,30 @@ def _draw_timeline(plt, rows, path: Path) -> Path:
     replay = next((s for (_, role, s), _ in heads if role == "replay"), None)
     title = f"Per-target timeline: {live}" + (f" above its replay {replay}" if replay else "")
     ax.set_title(title, loc="left", fontsize=10)
-    handles = [
-        Patch(color=LANE_COLOR[lane], alpha=0.6, label=f"{lane} task") for lane in LANE_COLOR
-    ]
-    handles += [Patch(color=SECONDARY, alpha=0.14, label="executor job, start to report usable")]
+    handles = [Patch(color=LANE_COLOR[lane], alpha=0.6) for lane in LANE_COLOR]
+    labels = [f"{lane} task" for lane in LANE_COLOR]
+    # the washes are drawn in their lanes' colours: the legend shows them so, side by side
+    job_lanes = [lane for lanes in JOB_LANES.values() for lane in lanes]
+    handles.append(tuple(Patch(color=LANE_COLOR[lane], alpha=0.14) for lane in job_lanes))
+    labels.append("executor job, start to report usable, in its stages' lanes")
+    for a in ("screen", "send", "stop", "report"):
+        handles.append(
+            Line2D([], [], ls="", marker=ACTION_MARK[a], color=ACTION_COLOR[a], mec=SURFACE)
+        )
+        labels.append(a)
     handles += [
-        Line2D([], [], ls="", marker=ACTION_MARK[a], color=ACTION_COLOR[a], mec=SURFACE, label=a)
-        for a in ("screen", "send", "stop", "report")
+        Line2D([], [], ls="", marker="|", color=SECONDARY),
+        Line2D([], [], color=SECONDARY, lw=0.5),
     ]
-    handles += [
-        Line2D([], [], ls="", marker="|", color=SECONDARY, label="task decision"),
-        Line2D([], [], color=SECONDARY, lw=0.5, label="evidence to commitment to start"),
-    ]
-    fig.legend(handles=handles, loc="outside lower center", ncol=6, fontsize=7)
+    labels += ["task decision", "evidence to commitment to start"]
+    fig.legend(
+        handles,
+        labels,
+        loc="outside lower center",
+        ncol=6,
+        fontsize=7,
+        handler_map={tuple: HandlerTuple(ndivide=None, pad=0)},
+    )
     fig.savefig(path, dpi=150)
     plt.close(fig)
     return path

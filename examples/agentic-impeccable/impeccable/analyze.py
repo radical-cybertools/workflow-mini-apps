@@ -79,8 +79,9 @@ RUN_COLUMNS = [
     *(f"outcome_{o}" for o in TERMINAL_OUTCOMES),
     *("er3_core_h", "er3_accel_h", "er3_share"),
     *(f"coverage_{m.lower()}" for m in COVERED),
+    *("coverage_model_call", "model_calls_linked_by_time"),
     *("openrouter_prompt_tokens", "openrouter_completion_tokens", "openrouter_cost_usd"),
-    "warmup_model_calls",
+    *("warmup_tasks", "warmup_tasks_s", "warmup_model_calls", "warmup_model_s"),
     "unavailable",
 ]
 PAIR_COLUMNS = [
@@ -105,14 +106,15 @@ def _reasons(verdict: Verdict, most: int = 3) -> str:
 
 @dataclass(eq=False)
 class Entry:
-    """An attempted run: where it is, its records, its verdict and, for a replay whose live
-    run was given, that run and the pair's verdict."""
+    """An attempted run: where it is, its records, its verdict; for a replay whose live run
+    was given, that run and the pair's verdict; for a run given again, the first it repeats."""
 
     path: Path
     run: Run
     verdict: Verdict
     pair: Verdict | None = None
     live: "Entry | None" = None
+    repeat_of: "Entry | None" = None
 
     @property
     def manifest(self) -> dict:
@@ -133,6 +135,8 @@ class Entry:
 
     @property
     def excluded_because(self) -> str:
+        if self.repeat_of is not None:
+            return f"a repeat of run {self.run_id}, given first as {self.repeat_of.path}"
         if self.verdict.outcome not in PASSING:
             return f"{self.verdict.outcome}: {_reasons(self.verdict)}"
         if self.pair is not None and self.pair.outcome not in PASSING:
@@ -151,26 +155,39 @@ class Entry:
 
 
 def load(run_dirs) -> list[Entry]:
-    """Each run directory read and validated again; each replay paired with its live run."""
+    """Each run directory read and validated again, then ``relate``d."""
     entries = []
     for d in run_dirs:
         run = load_run(d)
         entries.append(Entry(Path(d), run, check_run(run)))
-    lives = {e.run_id: e for e in entries if e.manifest.get("mode") != "replay"}
+    return relate(entries)
+
+
+def relate(entries: list[Entry]) -> list[Entry]:
+    """By ids, never directory names: a run whose ``run_id`` came before (the same directory
+    given twice, or a copy) is a repeat of the first, and left out; each replay is paired with
+    its live run (its ``replay_of``), when that run is given, and the pair validated."""
+    first: dict[str, Entry] = {}
     for e in entries:
-        if e.manifest.get("mode") == "replay" and e.manifest.get("replay_of") in lives:
-            e.live = lives[e.manifest["replay_of"]]
-            e.pair = check_pair(e.live.run, e.run)
+        if e.manifest.get("run_id") in first:
+            e.repeat_of = first[e.run_id]
+        elif e.manifest.get("run_id"):
+            first[e.run_id] = e
+    for e in entries:
+        live = first.get(e.manifest.get("replay_of"))
+        if e.manifest.get("mode") == "replay" and e.repeat_of is None and live is not None:
+            if live.manifest.get("mode") != "replay":
+                e.live, e.pair = live, check_pair(live.run, e.run)
     return entries
 
 
 def _numbers(entries: list[Entry]) -> dict[int, dict]:
-    """Each included run's ``run_numbers``, by ``id(entry)``; shares over every run."""
-    share = shares([e.run.manifest for e in entries])
+    """Each included run's ``run_numbers``, by ``id(entry)``; reservation shares over every
+    run given but repeats (an excluded run held the reservation all the same)."""
+    held = [e for e in entries if e.repeat_of is None]
+    share = shares([e.run.manifest for e in held])
     return {
-        id(e): run_numbers(e.run, e.rows, s)
-        for e, s in zip(entries, share, strict=True)
-        if e.included
+        id(e): run_numbers(e.run, e.rows, s) for e, s in zip(held, share, strict=True) if e.included
     }
 
 
@@ -214,8 +231,9 @@ def run_table(entries: list[Entry]) -> list[dict]:
                 er3_core_h=n["ER3_core_h"],
                 er3_accel_h=n["ER3_accel_h"],
                 er3_share=n["er3_share"],
-                warmup_model_calls=n["warmup_model_calls"],
+                model_calls_linked_by_time=n["model_calls_linked_by_time"],
                 **n["openrouter"],
+                **n["warmup"],
             )
             row.update({k: n["counts"][k] for k in COUNTED})
             row.update({f"outcome_{o}": n["outcomes"][o] for o in TERMINAL_OUTCOMES})

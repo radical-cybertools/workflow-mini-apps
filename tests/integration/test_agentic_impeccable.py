@@ -2184,6 +2184,41 @@ def test_analyze_reruns_the_validator_and_leaves_out_what_fails(tmp_path):
     assert "short" in exclusions and "bad" in exclusions and "/live" not in exclusions
 
 
+@needs_flowgentic
+def test_analyze_counts_a_run_given_twice_once(tmp_path):
+    """The same run directory given twice: the second is a repeat, listed and left out. The
+    run's warm-up is reported apart, from its own warmup.json: one task per task tool, and the
+    report says where the model service's start-up is recorded."""
+    from miniapp_impeccable import main
+
+    live = fixture_run(tmp_path / "live", targets=1)
+    out = tmp_path / "d"
+    assert main(["analyze", str(live), str(live), "--out", str(out)]) == 0
+    first, again = read_rows(out / "runs.csv")
+    assert (first["included"], again["included"]) == ("true", "false")
+    assert again["excluded_because"] == f"a repeat of run {first['run_id']}, given first as {live}"
+    assert first["warmup_tasks"] == "5" and float(first["warmup_tasks_s"]) > 0
+    assert first["warmup_model_calls"] == "2" and first["coverage_model_call"] == ""
+    assert len({r["run_id"] for r in read_rows(out / "decisions.csv")}) == 1
+    assert "block.json" in (out / "report.md").read_text()
+
+
+@needs_flowgentic
+def test_analyze_calls_a_deadline_cut_a_cut_not_a_failure(tmp_path, cut_live):
+    """In the run its deadline cut with T0's docks running, runs.csv counts the docks as cut
+    by the deadline, not as failed tasks."""
+    from impeccable.metrics import load_run
+    from miniapp_impeccable import main
+
+    out = tmp_path / "d"
+    assert main(["analyze", str(cut_live), "--out", str(out)]) == 0
+    (row,) = read_rows(out / "runs.csv")
+    docks = [r for r in load_run(cut_live).decisions if r["tool"] == "dock"]
+    assert row["tasks_cut_deadline"] == str(len(docks)) and docks
+    assert (row["tasks_failed"], row["tasks_invalid"], row["tasks_cancelled"]) == ("0", "0", "0")
+    assert row["outcome_deadline"] == "2" and float(row["targets_per_s"]) == 0.0
+
+
 def test_analyze_refuses_what_is_not_a_run_directory(tmp_path, capsys):
     from miniapp_impeccable import main
 

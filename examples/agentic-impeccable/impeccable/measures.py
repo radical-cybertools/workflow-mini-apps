@@ -15,16 +15,21 @@ Per decision, at both levels (``metrics.decision_rows``, in seconds):
   result to its agent, a job's report to the coordinator (on the ``send``'s row).
 - EC4 (ready-task wait): the driver's admission of a task to its ``WorkerStarted``, wall clock,
   only for a worker on the driver's host.
-- The model call that gave the decision, for a live level only: its agent's latest
-  ``ModelCall`` with the decision's attempt, at or after its latest evidence was usable and
-  at or before the commitment, on the commitment's clock domain.
+- The model call that gave the decision, for a live level only: its agent's ``ModelCall``
+  with the decision's attempt and evidence ids (the observation the model was shown: every
+  decision of a reply cites it), the latest such at or before the commitment (``model_link``
+  ``exact``). Failing that, by time alone among the calls that carry no evidence ids (an older
+  trace): its latest call with the attempt, at or after the latest evidence was usable and at
+  or before the commitment (``model_link`` ``time window``). A call whose evidence ids differ
+  is never linked. Both on the commitment's clock domain.
 - The times of its events, from the run's ``RunStarted``: the latest evidence usable, the
   commitment, the child's start, its result ready and usable.
 
 Per run:
 
-- EW1: the first task's start to the last task's result; ``EW1_run``: ``RunStarted`` to the last
-  ``TargetEnded``.
+- EW1: the first task's start to the last task's end: its result (``ResultReady``), or, for a
+  task that started and gave none (cut or failed), its ``TaskFailed``; ``EW1_run``:
+  ``RunStarted`` to the last ``TargetEnded``.
 - ER3: the allocation's CPUs (core-hours) and GPUs (accelerator-hours) × the run's window,
   run.json's ``t_start`` to ``ended``, × the run's share of the reservation: runs that share
   one (the same ``job_id`` on the same ``node``) are counted once, each charged ``1/k`` of the
@@ -38,9 +43,13 @@ Per run:
   the batch size) per second of EW1; ``leads_per_h``: confirmed leads per hour of EW1.
 - Counts: tasks per stage (committed), compounds per stage (finished), branches (decisions by
   action; for a task tool, a compound's first and its repeats, ``_again``: a re-dock, a
-  refinement), failed tasks, refused calls; coverage, the part of the decisions an interval
-  applies to that has it; OpenRouter's tokens and cost, every attempt and the warm-up
-  included."""
+  refinement), tasks that gave no result by how they ended (``TASK_ENDS``: failed, invalid,
+  cancelled, cut by the run's deadline), refused calls; coverage, the part of the decisions
+  an interval applies to that has it, and of a live level's decisions those with their model
+  call; OpenRouter's tokens and cost, every attempt and the warm-up included.
+- The warm-up, apart (it is inside the run's window, before ``RunStarted``): its tasks from
+  the run's ``warmup.json`` (how many; first submission to last end, wall clock) and its model
+  calls from the trace (how many; their wait plus service time)."""
 
 import json
 import math
@@ -73,8 +82,13 @@ MODEL_COLUMNS = (
     "prompt_tokens",
     "completion_tokens",
     "cached_tokens",
+    "model_link",  # how the call was found: "exact" (by evidence ids) or "time window"
 )
 TIMES = ("t_evidence_s", "t_commit_s", "t_start_s", "t_ready_s", "t_usable_s")
+# A task that gave no result, by its TaskFailed (the trace contract in metrics.py): the worker
+# raised or was lost; its result was not the evidence asked for; the call was cancelled; the
+# run's own deadline cut it.
+TASK_ENDS = ("tasks_failed", "tasks_invalid", "tasks_cancelled", "tasks_cut_deadline")
 BRANCHES = [
     "branch_screen",
     *(f"branch_send_{s}" for s in SEND_STAGES),
@@ -84,7 +98,7 @@ BRANCHES = [
 ]
 COUNTED = [
     *(f"tasks_{t}" for t in STAGE_TOOLS),
-    "tasks_failed",
+    *TASK_ENDS,
     *(f"compounds_{t}" for t in STAGE_TOOLS),
     *BRANCHES,
     "rejected",
@@ -137,8 +151,9 @@ def backend(manifest: dict | None, level: str | None = None) -> str:
 
 
 def summary(values) -> dict:
-    """``n``, median, p95 (linear between ranks), min and max; None for each with no value."""
-    xs = sorted(values)
+    """``n``, median, p95 (linear between ranks), min and max, as floats; None for each with
+    no value."""
+    xs = sorted(float(v) for v in values)
     if not xs:
         return {"n": 0, "median": None, "p95": None, "min": None, "max": None}
 
@@ -205,28 +220,38 @@ def _model_calls(ix: Index) -> dict[str, list[dict]]:
 
 
 def _model(calls: dict, rec: dict, commit, evidence, level_backend: str, why: list) -> dict:
-    """The model call that gave the decision: its agent's latest call with the decision's
-    attempt, after its evidence was usable (the model was shown it) and at or before the
-    commitment, on one clock domain. Only a live level has one."""
+    """The model call that gave the decision (see the module's docstring): by the agent, the
+    attempt and the evidence ids; by time alone only among calls that carry no evidence ids.
+    Only a live level has one."""
     out = dict.fromkeys(MODEL_COLUMNS)
     if not level_backend.startswith("live"):
         why.append(f"model call: none (planner backend {level_backend})")
         return out
-    after = evidence["t_mono_ns"] if evidence is not None else None
-    mine = [
+    before = [
         c
         for c in calls.get(rec["agent"], [])
         if commit is not None
         and c.get("attempt") == rec.get("attempt")
         and c["clock_domain"] == commit["clock_domain"]
         and c["t_mono_ns"] <= commit["t_mono_ns"]
-        and (after is None or c["t_mono_ns"] >= after)
     ]
-    if not mine:
-        why.append("no ModelCall")
+    cited = list(rec.get("evidence_ids") or [])
+    exact = [c for c in before if c.get("evidence_ids") is not None]
+    exact = [c for c in exact if list(c["evidence_ids"]) == cited]
+    after = evidence["t_mono_ns"] if evidence is not None else None
+    timed = [
+        c
+        for c in before
+        if c.get("evidence_ids") is None and (after is None or c["t_mono_ns"] >= after)
+    ]
+    if exact:
+        call, out["model_link"] = exact[-1], "exact"
+    elif timed:
+        call, out["model_link"] = timed[-1], "time window"
+    else:
+        why.append("no ModelCall with its attempt and evidence")
         return out
-    call = mine[-1]
-    out.update({k: call.get(k) for k in MODEL_COLUMNS[2:]})
+    out.update({k: call.get(k) for k in MODEL_COLUMNS[2:-1]})
     out.update(model_wait_s=call.get("wait_s"), model_service_s=call.get("service_s"))
     return out
 
@@ -345,7 +370,9 @@ def _openrouter(run: Run, ix: Index, why: dict) -> dict:
 
 
 def _counts(run: Run, ix: Index) -> Counter:
-    """``COUNTED``: tasks and compounds per stage, branches, failed tasks, refused calls."""
+    """``COUNTED``: tasks and compounds per stage, branches, the tasks that gave no result by
+    how they ended (a task that ended with ``TaskDone`` after a failed attempt gave one), and
+    refused calls."""
     out = Counter()
     done = {d.get("logical_task_id") for d in ix.by_name.get("TaskDone", [])}
     compounds, seen = defaultdict(set), Counter()
@@ -371,19 +398,62 @@ def _counts(run: Run, ix: Index) -> Counter:
     for stage in STAGE_TOOLS:
         n = len(compounds[stage])
         out[f"compounds_{stage}"] = n * batch if stage == "ml1" and batch is not None else n
-    failed = {f.get("logical_task_id") for f in ix.by_name.get("TaskFailed", [])}
-    out["tasks_failed"] = sum(1 for lid in failed if str(lid).endswith(("/task", "/ml1")))
+    ended = {}  # each task that gave no result: its last TaskFailed
+    for f in sorted(ix.by_name.get("TaskFailed", []), key=lambda e: e["t_mono_ns"]):
+        lid = str(f.get("logical_task_id"))
+        if lid.endswith(("/task", "/ml1")) and lid not in done:
+            ended[lid] = f
+    for f in ended.values():
+        out[_task_end(f)] += 1
+    for key in TASK_ENDS:
+        out[key] += 0  # present, at 0, in every run
     out["rejected"] = len(ix.by_name.get("DecisionRejected", []))
     return out
 
 
+def _task_end(failed: dict) -> str:
+    """Which of ``TASK_ENDS`` a task's ``TaskFailed`` says."""
+    if failed.get("outcome") == "cancelled":
+        return "tasks_cut_deadline" if failed.get("reason") == "deadline" else "tasks_cancelled"
+    return "tasks_invalid" if failed.get("outcome") == "invalid" else "tasks_failed"
+
+
 def coverage(rows: list[dict]) -> dict:
-    """Of the decisions each interval of ``COVERED`` applies to: (how many have it, how many)."""
+    """Of the decisions each interval of ``COVERED`` applies to: (how many have it, how many);
+    ``model_call``: of the decisions of a live level, how many have their model call."""
     out = {}
     for metric, col, applies in DECISION_METRICS:
         if metric in COVERED:
             app = [r for r in rows if applies(r)]
             out[metric] = (sum(r[col] is not None for r in app), len(app))
+    live = [r for r in rows if str(r["planner_backend"]).startswith("live")]
+    out["model_call"] = (sum(r["model_link"] is not None for r in live), len(live))
+    return out
+
+
+def warmup(run: Run, ix: Index, why: dict) -> dict:
+    """The run's warm-up, apart: its tasks (``warmup.json``: how many, first submission to
+    last end) and its model calls (the trace's: how many, wait plus service time)."""
+    calls = [c for c in ix.by_name.get("ModelCall", []) if c.get("actor") == WARMUP]
+    times = [(c.get("wait_s"), c.get("service_s")) for c in calls]
+    known = all(isinstance(t, (int, float)) for pair in times for t in pair)
+    out = {
+        "warmup_tasks": None,
+        "warmup_tasks_s": None,
+        "warmup_model_calls": len(calls),
+        "warmup_model_s": sum(a + b for a, b in times) if known else None,
+    }
+    if not known:
+        why["warm-up model"] = "a warm-up call without its wait or service time"
+    try:
+        tasks = json.loads((run.run_dir / "warmup.json").read_text(encoding="utf-8"))["tasks"]
+        out["warmup_tasks"] = len(tasks)
+        if tasks:
+            span = max(t["t_end"] for t in tasks) - min(t["t_submit"] for t in tasks)
+            out["warmup_tasks_s"] = span
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        missing = run.run_dir is None or isinstance(exc, FileNotFoundError)
+        why["warm-up"] = "no warmup.json" if missing else f"warmup.json unreadable: {exc}"
     return out
 
 
@@ -416,8 +486,8 @@ def run_numbers(run: Run, rows: list[dict], share: float) -> dict:
     if not ew1:
         why["leads_per_h"] = why["compounds_per_s"] = why.get("EW1", "no EW1")
     out["coverage"] = coverage(rows)
+    out["model_calls_linked_by_time"] = sum(r["model_link"] == "time window" for r in rows)
     out["openrouter"] = _openrouter(run, ix, why)
-    warmups = [c for c in ix.by_name.get("ModelCall", []) if c.get("actor") == WARMUP]
-    out["warmup_model_calls"] = len(warmups)
+    out["warmup"] = warmup(run, ix, why)
     out["why"] = why
     return out

@@ -26,11 +26,14 @@ def by_setting(entries: list["Entry"]) -> dict[str, list["Entry"]]:
 
 
 def fmt(x) -> str:
-    """A number for people: three significant figures, no exponent; an integer as it is."""
+    """A number for people: three significant figures, no exponent; an integer as it is, and a
+    whole number from 1 up as an integer (a count's median of 3.0 is 3)."""
     if x is None:
         return "–"
     if isinstance(x, int) and not isinstance(x, bool):
         return str(x)
+    if x.is_integer() and abs(x) >= 1:
+        return str(int(x))
     if x == 0:
         return "0"
     digits = max(0, 2 - math.floor(math.log10(abs(x))))
@@ -153,11 +156,25 @@ def _coverage_section(included: list["Entry"], runs: list[dict]) -> list[str]:
         "`unavailable` says why the rest do not):",
         "",
     ]
-    rows = []
+    rows, timed = [], 0
     for setting, members in by_setting(included).items():
         cov = coverage([r for e in members for r in e.rows])
-        rows.append([f"`{setting}`", *(f"{cov[m][0]} of {cov[m][1]}" for m in COVERED)])
-    lines += _table(["setting", *COVERED], rows)
+        have, of = cov["model_call"]
+        model = f"{have} of {of}" if of else "–"
+        rows.append([f"`{setting}`", *(f"{cov[m][0]} of {cov[m][1]}" for m in COVERED), model])
+        timed += sum(r["model_link"] == "time window" for e in members for r in e.rows)
+    lines += _table(["setting", *COVERED, "model call"], rows)
+    lines += [
+        "",
+        "`model call`: of the decisions of a live level, those whose model call was found, by "
+        "the agent, the attempt and the evidence ids (– where no level was live). "
+        + (
+            f"{timed} of them by time alone, their calls carrying no evidence ids "
+            "(decisions.csv's `model_link`)."
+            if timed
+            else "None by time alone."
+        ),
+    ]
     branches = Counter()
     for r in runs:
         if r["included"]:
@@ -201,22 +218,31 @@ def _distributions_section(included: list["Entry"], metrics: list[dict]) -> list
     return lines
 
 
-def _er3_section(entries: list["Entry"]) -> list[str]:
+def _er3_section(entries: list["Entry"], runs: list[dict]) -> list[str]:
     lines = [
         "## Allocated resource time (ER3)",
         "",
         "A run's window is run.json's `t_start` to `ended`, wall clock: from the start of the "
-        "run's process to its end, model start-up and the time between runs outside it. ER3 is "
-        "the allocation's CPUs (core-hours) and GPUs (accelerator-hours) times that window. Runs "
-        "that share a reservation (the same job on the same node) are counted once: where their "
-        "windows overlap, each is charged its share, 1/k of the capacity while k runs are in "
-        "it, so the runs of one reservation add up to its capacity times the union of their "
-        "windows (runs.csv's `er3_share`). Every attempted run's window counts towards the "
-        "shares, an excluded run's too: it held the reservation all the same.",
+        "run's process to its end. It holds the run's own warm-up (below), and not the time "
+        "between runs. ER3 is the allocation's CPUs (core-hours) and GPUs (accelerator-hours) "
+        "times that window. Runs that share a reservation (the same job on the same node) are "
+        "counted once: where their windows overlap, each is charged its share, 1/k of the "
+        "capacity while k runs are in it, so the runs of one reservation add up to its capacity "
+        "times the union of their windows (runs.csv's `er3_share`). Only a run with `ended` has "
+        "a window: a run stopped from outside (or cut by a preemption) has none, and its time "
+        "is charged to no run. Every attempted run with a window counts towards the shares, an "
+        "excluded run's too, as it held the reservation all the same; a run given twice counts "
+        "once.",
+        "",
+        "The model service's start-up (the server loading its model) is in no run's window: "
+        "the experiment records it per block, in its `block.json`, and reports its resource "
+        "time; analyze does not read it.",
         "",
     ]
     groups: dict[tuple, list[Entry]] = {}
     for e in entries:
+        if e.repeat_of is not None:
+            continue
         alloc = e.manifest.get("allocation") or {}
         key = (alloc.get("job_id"), alloc.get("node")) if alloc.get("job_id") else (None, id(e))
         groups.setdefault(key, []).append(e)
@@ -231,11 +257,24 @@ def _er3_section(entries: list["Entry"]) -> list[str]:
         cpus, gpus = alloc.get("cpus"), alloc.get("gpus")
         core = fmt(cpus * hours) if cpus is not None else "unknown"
         accel = fmt(gpus * hours) if gpus is not None else "unknown"
+        k = len(members)
         lines.append(
-            f"- job {job} on {node}: {cpus} CPUs, {gpus} GPUs; {len(members)} runs ({names}); "
-            f"their windows cover {fmt(hours)} h: {core} core-hours, {accel} accelerator-hours."
+            f"- job {job} on {node}: {cpus} CPUs, {gpus} GPUs; {k} run{'s' if k != 1 else ''} "
+            f"({names}); their windows cover {fmt(hours)} h: {core} core-hours, {accel} "
+            "accelerator-hours."
         )
-    return lines
+    lines += [
+        "",
+        "Each included run's warm-up, inside its window and before its `RunStarted`: one task "
+        "per task tool (warmup.json; seconds from the first submission to the last end, wall "
+        "clock) and one model call per fleet (the trace; seconds of wait and service). This is "
+        "the run's own warm-up, not the model service's start-up.",
+        "",
+    ]
+    head = ["run", "warm-up tasks", "tasks s", "warm-up model calls", "model calls s"]
+    keys = ("warmup_tasks", "warmup_tasks_s", "warmup_model_calls", "warmup_model_s")
+    rows = [[f"`{r['setting']}`", *(fmt(r[k]) for k in keys)] for r in runs if r["included"]]
+    return lines + _table(head, rows)
 
 
 def _notes(runs: list[dict]) -> list[str]:
@@ -248,7 +287,13 @@ def _notes(runs: list[dict]) -> list[str]:
         "when the worker ran on the driver's host.",
         "- EDec2 of a `send` ends at its executor's start; its job's first task start is "
         "`EDec2_first_task`. An executor's wait for its previous reply's slowest task is "
-        "`barrier_wait`, one value per reply.",
+        "`barrier_wait`, one value per reply, on the reply's first decision.",
+        "- EW1 runs from the first task's start to the last task's end: its result "
+        "(`ResultReady`), or the `TaskFailed` of a task that started and gave none (cut or "
+        "failed). A task cut before its `WorkerStarted` was traced does not move it.",
+        "- runs.csv counts the tasks that gave no result by how they ended: `tasks_failed` (the "
+        "worker raised or was lost), `tasks_invalid`, `tasks_cancelled`, `tasks_cut_deadline` "
+        "(the run's own deadline).",
         f"- Warm-up model calls are not decisions and are left out of the decision tables: "
         f"{warm} in the included runs (runs.csv's `warmup_model_calls`).",
         "- A2 and A8 are given for the targets that reached an accepted `stop`.",
@@ -267,7 +312,7 @@ def render(entries: list["Entry"], runs: list[dict], pairs: list[dict], metrics:
         _pairs_section(pairs),
         _coverage_section(included, runs),
         _distributions_section(included, metrics),
-        _er3_section(entries),
+        _er3_section(entries, runs),
         _notes(runs),
     ):
         lines += ["", *section]

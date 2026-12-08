@@ -384,9 +384,10 @@ def _ec4(ix: Index, task: str, why: list[str]):
 
 
 def _barrier(ix: Index, rec: dict, why: list[str]):
-    """The previous reply's last result minus its first: the wait for its slowest task."""
+    """The previous reply's last result minus its first: the wait for its slowest task. One
+    value per reply, on its first decision (``r<r>.0``, ``r`` from 2); None on the others."""
     m = EXEC_ID.match(rec["decision_id"])
-    if not m or int(m["r"]) < 2:
+    if not m or int(m["r"]) < 2 or int(m["i"]) != 0:
         return None
     prev = ix.replies.get((m["job"], int(m["r"]) - 1), [])
     ids = [evidence_id(p) for p in prev if p["tool"] in TASK_TOOLS]
@@ -462,18 +463,23 @@ def _targets(run: Run, ix: Index) -> list[str]:
 
 def run_metrics(run: Run) -> dict:
     """The paper's per-run metric IDs (units in ``UNITS``): EW1 (first task start to last task
-    end) with EW1_run (``RunStarted`` to the last ``TargetEnded``) beside it; ER3 from
-    ``run.json``'s allocation × the run's wall time, None without an allocation; per target A2
-    (``RunStarted`` to its accepted ``stop``) and A8 (coordinator decisions through that stop),
-    with its tasks counted beside (A8_tasks), None for a target with no stop. ``unavailable``
-    names each metric whose inputs are missing or on different clock domains."""
+    end: a task's ``ResultReady``, or, for a task that started and gave none, cut or failed,
+    its ``TaskFailed``) with EW1_run (``RunStarted`` to the last ``TargetEnded``) beside it;
+    ER3 from ``run.json``'s allocation × the run's wall time, None without an allocation; per
+    target A2 (``RunStarted`` to its accepted ``stop``) and A8 (coordinator decisions through
+    that stop), with its tasks counted beside (A8_tasks), None for a target with no stop.
+    ``unavailable`` names each metric whose inputs are missing or on different clock domains."""
     ix = Index(run)
     why: dict[str, str] = {}
     out: dict = {}
 
     tasks = {child_id(r) for r in ix.records if r["tool"] in TASK_ACTIONS}
     starts = [e for t in tasks for e in ix.started.get(t, [])]
-    ends = [e for t in tasks for e in ix.ready.get(t, [])]
+    ends = [
+        e
+        for t in tasks
+        for e in (ix.ready.get(t) or (ix.failed.get(t, []) if ix.started.get(t) else []))
+    ]
     out["EW1"] = None
     if starts and ends:
         if len({e["clock_domain"] for e in starts + ends}) > 1:

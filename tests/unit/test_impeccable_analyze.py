@@ -207,6 +207,112 @@ def hand_run(*, run_id="fixture-1", label="S1.live", mode="fixture", backend=Non
     return Run(events, decisions, manifest, {}, SMALL, [], None)
 
 
+def hand_run_with_reply_2_of_two_calls(**kw):
+    """The hand run with a second reply of two calls before the report: re-docks of c1 and c2
+    (r2.0, r2.1); the report is now r3.0, and cites r2.1's result before r2.0's:
+
+    | decision | evidence usable | commit | starts | ready | usable |
+    |---|---|---|---|---|---|
+    | T0/d1/r2.0 dock c1 | 156, 178 | 180 | 182 | 185 | 187 |
+    | T0/d1/r2.1 dock c2 | 156, 178 | 181 | 183 | 187 | 189 |
+    | T0/d1/r3.0 report | 189 (r2.1), 187 (r2.0) | 190 | | | |
+
+    So the barrier wait is 178 - 156 = 22 on r2.0 alone (r2.1 is the same reply) and
+    189 - 187 = 2 on r3.0; EDec1 is 2 (r2.0), 3 (r2.1) and 1 (r3.0: from its latest
+    evidence, listed first, not its last listed)."""
+    run = hand_run(**kw)
+    first = ["T0/d1/r1.0/task", "T0/d1/r1.1/task"]
+    at = [r["decision_id"] for r in run.decisions].index("T0/d1/r2.0")
+    run.decisions[at : at + 1] = [
+        rec("T0/d1/r2.0", "dock", {"compound": "c1", "exhaustiveness": 2}, first),
+        rec("T0/d1/r2.1", "dock", {"compound": "c2", "exhaustiveness": 2}, first),
+        rec(
+            "T0/d1/r3.0",
+            "report",
+            {"compounds": ["c1", "c2"]},
+            ["T0/d1/r2.1/task", "T0/d1/r2.0/task"],
+        ),
+    ]
+    events = [e for e in run.events if e.get("decision_id") != "T0/d1/r2.0"]
+    events += [
+        commit("T0/d1/r2.0", 180, "dock"),
+        commit("T0/d1/r2.1", 181, "dock"),
+        *task(
+            "T0/d1/r2.0",
+            "T0/d1/r2.0/task",
+            start=182,
+            ready=185,
+            done=186,
+            usable=187,
+            admitted=181,
+        ),
+        *task(
+            "T0/d1/r2.1",
+            "T0/d1/r2.1/task",
+            start=183,
+            ready=187,
+            done=188,
+            usable=189,
+            admitted=181,
+        ),
+        commit("T0/d1/r3.0", 190, "report"),
+        ev(
+            "ResultReady",
+            191,
+            decision_id="T0/d1/r3.0",
+            logical_task_id="T0/d1/report",
+            payload_hash="h",
+            **who("T0/d1/r3.0"),
+        ),
+    ]
+    events.sort(key=lambda e: e["t_mono_ns"])
+    return Run(events, run.decisions, run.manifest, {}, SMALL, [], None)
+
+
+def failed(did, ms, outcome, reason, lid=None):
+    """A ``TaskFailed`` of the decision's task (or of ``lid``)."""
+    lid = lid or f"{did}/task"
+    common = dict(decision_id=did, logical_task_id=lid, task_id=f"uid.{lid}", **who(did))
+    return ev("TaskFailed", ms, outcome=outcome, reason=reason, **common)
+
+
+def hand_run_with_failed_tasks(started_cut_at=None):
+    """The hand run with five more docks in reply 1 (r1.2 to r1.6, committed at 132 to 136),
+    none of which gives a result, one per way a task ends without one: the worker raised
+    (``error``), the worker was lost (``lost``), its result was not the evidence asked for
+    (``invalid``, after its stamps came back: started 140, ready 160), the call was cancelled
+    (``cancelled``), the run's deadline cut it (``cancelled``, reason ``deadline``). With
+    ``started_cut_at``, the cut task has a ``WorkerStarted`` at 137 and its ``TaskFailed`` at
+    ``started_cut_at`` (today's trace has no start for a cut task). The job's own ``TaskFailed``
+    (a ``send``'s) is not a task's."""
+    run = hand_run()
+    ways = [
+        ("r1.2", "error", "boom"),
+        ("r1.3", "lost", "worker lost"),
+        ("r1.4", "invalid", "invalid result: not the compound asked for"),
+        ("r1.5", "cancelled", "cancelled"),
+        ("r1.6", "cancelled", "deadline"),
+    ]
+    at = [r["decision_id"] for r in run.decisions].index("T0/d1/r1.1") + 1
+    events = list(run.events)
+    for n, (r, outcome, reason) in enumerate(ways):
+        did = f"T0/d1/{r}"
+        run.decisions.insert(at + n, rec(did, "dock", {"compound": f"c{n + 3}"}))
+        events.append(commit(did, 132 + n, "dock"))
+        if outcome == "invalid":
+            common = dict(decision_id=did, logical_task_id=f"{did}/task", **who(did))
+            events += [ev("WorkerStarted", 140, **common), ev("ResultReady", 160, **common)]
+        if reason == "deadline" and started_cut_at is not None:
+            common = dict(decision_id=did, logical_task_id=f"{did}/task", **who(did))
+            events.append(ev("WorkerStarted", 137, **common))
+            events.append(failed(did, started_cut_at, outcome, reason))
+        else:
+            events.append(failed(did, 161 + n, outcome, reason))
+    events.append(failed("T0/d1", 194, "error", "executor_failed", lid="T0/d1"))
+    events.sort(key=lambda e: e["t_mono_ns"])
+    return Run(events, run.decisions, run.manifest, {}, SMALL, [], None)
+
+
 def entry(run, verdict=VALID, path=None):
     return analyze.Entry(Path(path or run.manifest["label"]), run, verdict)
 
@@ -384,9 +490,15 @@ def test_er3_unavailable_where_the_allocation_does_not_say():
 
 
 def live_run(tmp_path):
-    """The hand run, its coordinator on OpenRouter and its executors on a local model: each
-    decision's model call is the agent's latest accepted call before the commit, with the
-    decision's attempt."""
+    """The hand run, its coordinator on OpenRouter and its executors on a local model. A
+    decision's model call is its agent's call with the decision's attempt and evidence ids:
+
+    - the screen's at 8 (no evidence); the send's at 118, its attempt 2 (117 was attempt 1);
+    - the job's first reply's at 128 carries no evidence ids (an older trace): both docks are
+      linked to it by time alone, the agent's latest call with their attempt before the commit;
+    - the report has none (128 came before its evidence);
+    - the stop's at 195 (the report's evidence), although another call of the agent, at 198,
+      on other evidence, is later and still before the stop's commitment at 200."""
     backend = {"coordinator": "live:openrouter", "executor": "live:local"}
     run = hand_run(run_id="live-1", label="S1.or", mode="live", backend=backend)
 
@@ -396,6 +508,7 @@ def live_run(tmp_path):
         return ev("ModelCall", ms, **base, **fields)
 
     usage = dict(prompt_tokens=100, completion_tokens=10, cached_tokens=None)
+    ml1, report = ["T0/d0/ml1"], ["T0/d1/report"]
     run.events += [
         ev(
             "ModelCall",
@@ -412,25 +525,31 @@ def live_run(tmp_path):
             prompt_tokens=7,
             completion_tokens=1,
         ),
-        call(8, "T0", 1, wait_s=0.5, service_s=1.5, model="or-model", provider="Prov", **usage),
-        call(117, "T0", 1, wait_s=0.0, service_s=0.2, model="or-model", provider="Prov", **usage),
+        call(8, "T0", 1, evidence_ids=[], wait_s=0.5, service_s=1.5, model="or-model", **usage),
+        call(117, "T0", 1, evidence_ids=ml1, wait_s=0.0, service_s=0.2, model="or-model", **usage),
         call(
             118,
             "T0",
             2,
+            evidence_ids=ml1,
             wait_s=0.1,
             service_s=0.3,
             model="or-model",
-            provider="Prov",
             prompt_tokens=200,
             completion_tokens=20,
             cached_tokens=50,
         ),
         call(128, "T0/d1", 1, wait_s=0.01, service_s=0.02, model="qwen", provider="local", **usage),
+        call(195, "T0", 1, evidence_ids=report, wait_s=0.05, service_s=0.1, model="or-model"),
+        call(198, "T0", 1, evidence_ids=["T0/d9/report"], wait_s=9.0, service_s=9.0, model="x"),
     ]
+    for e in run.events:
+        if e["event_type"] == "impeccable.ModelCall" and e["agent"] == "T0":
+            e["provider"] = "Prov"
+    run.events.sort(key=lambda e: e["t_mono_ns"])
     run.decisions[1]["attempt"] = 2  # the send came from the second attempt
     run.run_dir = tmp_path
-    (tmp_path / "model").mkdir()
+    (tmp_path / "model").mkdir(parents=True)
     replies = [
         {"level": "coordinator", "actor": "warmup", "cost": 0.001},
         {"level": "coordinator", "actor": "live", "cost": 0.002},
@@ -462,6 +581,44 @@ def test_model_columns_from_the_decisions_model_call(tmp_path):
     report = one(rows, decision_id="T0/d1/r2.0")
     assert report["model"] is None and "no ModelCall" in report["unavailable"]
     assert "model call: none" not in screen["unavailable"]
+
+
+def test_a_decision_is_linked_to_its_model_call_by_its_evidence(tmp_path):
+    """W2: by agent, attempt and evidence ids; by time alone only where the call carries no
+    evidence ids, and then said so (``model_link``)."""
+    rows = analyze.decision_table([entry(live_run(tmp_path))])
+    stop = one(rows, decision_id="T0/d2")  # 195, on its evidence; not the later 198
+    assert (stop["model_service_s"], stop["model"], stop["model_link"]) == (
+        0.1,
+        "or-model",
+        "exact",
+    )
+    links = {r["decision_id"]: r["model_link"] for r in rows}
+    assert links == {
+        "T0/d0": "exact",
+        "T0/d1": "exact",
+        "T0/d1/r1.0": "time window",
+        "T0/d1/r1.1": "time window",
+        "T0/d1/r2.0": None,
+        "T0/d2": "exact",
+    }
+    assert all(r["model_link"] is None for r in analyze.decision_table([entry(hand_run())]))
+
+
+def test_model_call_coverage(tmp_path):
+    """W2: the decisions of a live level that have their model call, in runs.csv and the
+    report's coverage, with how many were linked by time alone; none for a fixture run."""
+    (row,) = analyze.run_table([entry(live_run(tmp_path))])
+    assert row["coverage_model_call"] == pytest.approx(5 / 6)
+    assert row["model_calls_linked_by_time"] == 2
+    report = analyze.report([entry(live_run(tmp_path / "again"))])
+    coverage = report.split("## Coverage")[1].split("\n## ")[0]
+    assert "| `S1.or` | 3 of 3 | 4 of 4 | 4 of 4 | 3 of 3 | 5 of 6 |" in coverage
+    assert "2 of them by time alone" in coverage
+    (fixture,) = analyze.run_table([entry(hand_run())])
+    assert fixture["coverage_model_call"] is None and fixture["model_calls_linked_by_time"] == 0
+    fixture_report = analyze.report([entry(hand_run())])
+    assert "| `S1.live` | 3 of 3 | 4 of 4 | 4 of 4 | 3 of 3 | – |" in fixture_report
 
 
 def test_openrouter_tokens_and_cost_per_run(tmp_path):
@@ -680,6 +837,192 @@ def test_figures_leave_out_a_replay_whose_pair_failed(tmp_path):
     assert {r["row"] for r in rows} == {"S1.live"}  # no pair panel rows, no replay setting
     with pytest.raises(ValueError, match="no included run S1.replay"):
         plot.pick(tables[1], replay="S1.replay")
+
+
+# ---- fix round 1
+
+
+def test_barrier_wait_once_per_reply():
+    """I1: one value per reply, on the reply's first decision; the reply's other decisions
+    leave it empty, in decisions.csv as in metrics.csv."""
+    e = entry(hand_run_with_reply_2_of_two_calls())
+    rows = {r["decision_id"]: r for r in analyze.decision_table([e])}
+    assert rows["T0/d1/r2.0"]["barrier_wait_s"] == pytest.approx(0.022)
+    assert rows["T0/d1/r2.1"]["barrier_wait_s"] is None  # the same reply as r2.0
+    assert rows["T0/d1/r3.0"]["barrier_wait_s"] == pytest.approx(0.002)
+    others = ("T0/d0", "T0/d1", "T0/d1/r1.0", "T0/d1/r1.1", "T0/d2")
+    assert all(rows[d]["barrier_wait_s"] is None for d in others)
+    barrier = one(
+        analyze.metric_table([e]),
+        scope="run",
+        metric="barrier_wait",
+        level="executor",
+        action="all",
+    )
+    assert (barrier["n"], barrier["unavailable"]) == (2, "")
+
+
+def test_edec1_from_the_latest_evidence_not_the_last_listed():
+    rows = {
+        r["decision_id"]: r
+        for r in analyze.decision_table([entry(hand_run_with_reply_2_of_two_calls())])
+    }
+    assert rows["T0/d1/r3.0"]["edec1_s"] == pytest.approx(0.001)  # 190 - 189, not 190 - 187
+    assert rows["T0/d1/r3.0"]["t_evidence_s"] == pytest.approx(0.189)
+    assert rows["T0/d1/r2.1"]["edec1_s"] == pytest.approx(0.003)
+
+
+def test_ew1_ends_at_a_started_task_that_was_cut():
+    """W1: EW1 ends at the last task end: a task's ResultReady, or its TaskFailed when it had a
+    WorkerStarted (started, then cut or failed). A task with no WorkerStarted (every cut task
+    in today's trace) does not move it."""
+    (row,) = analyze.run_table([entry(hand_run_with_failed_tasks())])
+    assert row["ew1_s"] == pytest.approx(0.163)  # 12 to 175, as the hand run's
+    (row,) = analyze.run_table([entry(hand_run_with_failed_tasks(started_cut_at=199))])
+    assert row["ew1_s"] == pytest.approx(0.187)  # 12 to the cut at 199
+
+
+def test_task_ends_counted_by_reason():
+    """M8: runs.csv tells a failure from a cancellation and from a cut by the run's deadline;
+    a send's TaskFailed is not a task's."""
+    (row,) = analyze.run_table([entry(hand_run_with_failed_tasks())])
+    counts = {k: row[k] for k in measures.TASK_ENDS}
+    assert counts == {
+        "tasks_failed": 2,  # error, lost
+        "tasks_invalid": 1,
+        "tasks_cancelled": 1,
+        "tasks_cut_deadline": 1,
+    }
+    assert "tasks_failed" in analyze.RUN_COLUMNS and "tasks_cut_deadline" in analyze.RUN_COLUMNS
+
+
+def test_targets_per_second_leaves_out_the_targets_the_deadline_ended():
+    run = hand_run()
+    run.manifest.update(targets=["T0", "T1"], outcomes={"T0": "stopped_lead", "T1": "deadline"})
+    (row,) = analyze.run_table([entry(run)])
+    assert row["outcome_deadline"] == 1
+    assert row["targets_per_s"] == pytest.approx(1 / 0.201)  # T0 only
+
+
+def test_a_replay_without_its_live_run_is_included_and_said_so():
+    rep = replay_entry()  # its live run, fixture-1, not given
+    assert rep.included and rep.live is None
+    exclusions = analyze.report([rep]).split("## Exclusions")[1].split("\n## ")[0]
+    assert "Replays without their live run:" in exclusions
+    assert "`S1.replay` (S1.replay): a replay of run fixture-1, which was not given" in exclusions
+
+
+def test_a_run_given_twice_counts_once():
+    """M4: the same run_id given again (the same directory, or a copy) is listed and excluded
+    as a repeat; the first is kept, and ER3 charges its window once, not half of it twice."""
+    a = windowed("a", 0, 2, alloc())
+    again = windowed("a", 0, 2, alloc())
+    again.path = Path("copies/a")
+    entries = analyze.relate([a, again])
+    rows = analyze.run_table(entries)
+    assert [r["included"] for r in rows] == [True, False]
+    assert rows[1]["excluded_because"] == "a repeat of run a, given first as a"
+    assert rows[0]["er3_share"] == 1.0 and rows[0]["er3_core_h"] == pytest.approx(20.0)
+    assert rows[1]["er3_core_h"] is None
+    report = analyze.report(entries)
+    assert "- `a` (copies/a): a repeat of run a, given first as a" in report
+    er3 = report.split("## Allocated resource time (ER3)")[1].split("\n## ")[0]
+    assert "1 run (`a`)" in er3 and ": 20 core-hours" in er3
+
+
+def test_a_run_and_its_replay_are_paired_by_ids():
+    live, rep = entry(hand_run()), replay_entry()
+    analyze.relate([rep, live])
+    assert rep.live is live and rep.pair is not None and live.live is None
+
+
+def warmed_up(tmp_path):
+    """The hand run with its warmup.json (two tasks, 4999.00 to 4999.75 wall clock) and two
+    warm-up model calls (0.25 + 0.5 s and 0.125 + 0.125 s)."""
+    run = hand_run()
+    run.run_dir = tmp_path
+    tasks = [
+        {"tool": "dock", "outcome": "ok", "t_submit": 4999.0, "t_end": 4999.5},
+        {"tool": "screen", "outcome": "ok", "t_submit": 4999.25, "t_end": 4999.75},
+    ]
+    calls = {"coordinator": "ok", "executor": "ok"}
+    (tmp_path / "warmup.json").write_text(json.dumps({"tasks": tasks, "calls": calls}))
+    warm = ((-9, "coordinator", 0.25, 0.5), (-8, "executor", 0.125, 0.125))
+    for ms, level, wait, service in warm:
+        run.events.insert(
+            0,
+            ev(
+                "ModelCall",
+                ms,
+                target="",
+                level=level,
+                agent="warmup",
+                actor="warmup",
+                attempt=1,
+                evidence_ids=[],
+                wait_s=wait,
+                service_s=service,
+            ),
+        )
+    run.events.sort(key=lambda e: e["t_mono_ns"])
+    return run
+
+
+def test_warm_up_reported_apart(tmp_path):
+    """M1: each run's warm-up from its own warmup.json (tasks: how many, first submission to
+    last end) and its warm-up model calls (how many, wait plus service), in runs.csv and the
+    report; the report says the model service's start-up is the experiment's, per block."""
+    (row,) = analyze.run_table([entry(warmed_up(tmp_path))])
+    assert (row["warmup_tasks"], row["warmup_tasks_s"]) == (2, pytest.approx(0.75))
+    assert (row["warmup_model_calls"], row["warmup_model_s"]) == (2, pytest.approx(1.0))
+    report = analyze.report([entry(warmed_up(tmp_path))])
+    er3 = report.split("## Allocated resource time (ER3)")[1].split("\n## ")[0]
+    assert "| `S1.live` | 2 | 0.750 | 2 | 1 |" in er3
+    assert "block.json" in er3 and "the run's own warm-up" in er3
+    assert "Only a run with `ended` has a window" in er3  # M5
+    (bare,) = analyze.run_table([entry(hand_run())])
+    assert bare["warmup_tasks"] is None and "warm-up: no warmup.json" in bare["unavailable"]
+
+
+def test_metrics_csv_gives_a_rows_numbers_in_one_form(tmp_path):
+    """M9: median, p95, min and max of a row are written alike (A8's 3 iterations: 3.0
+    everywhere, not 3.0 and 3)."""
+    out = tmp_path / "d"
+    analyze.write([entry(hand_run())], out)
+    for r in read_csv(out / "metrics.csv"):
+        forms = {"." in r[k] or "e" in r[k] for k in ("median", "p95", "min", "max") if r[k]}
+        assert len(forms) <= 1, r
+    a8 = one(read_csv(out / "metrics.csv"), scope="run", metric="A8")
+    assert [a8[k] for k in ("median", "min", "max")] == ["3.0", "3.0", "3.0"]
+    assert "| A8 | iterations | 1 | 3 | 3 | 3 to 3 |" in (out / "report.md").read_text()
+
+
+def test_timeline_leaves_out_decisions_it_has_no_lane_for(tmp_path, caplog):
+    """M7: a decision whose action the timeline has no lane for is left out of the figure and
+    its CSV, and a warning says how many and which actions."""
+    from impeccable import plot
+
+    out = derived(tmp_path)
+    decisions, *rest = plot.read_tables(out)
+    for d in decisions:
+        if (d["run_id"], d["decision_id"]) == ("fixture-1", "T0/d1/r1.0"):
+            d["action"] = "think"
+    with caplog.at_level("WARNING", logger="impeccable.plot"):
+        rows = plot.timeline_rows(decisions, *rest)
+    live = {r["decision_id"] for r in rows if r["role"] == "live"}
+    assert len(rows) == 11 and "T0/d1/r1.0" not in live
+    assert "1 decision with no lane left out of the timeline (think)" in caplog.text
+
+
+@needs_matplotlib
+def test_plot_draws_a_trace_with_an_unknown_action(tmp_path):
+    from impeccable import plot
+
+    out = derived(tmp_path)
+    path = out / "decisions.csv"
+    path.write_text(path.read_text().replace(",dock,dock,", ",think,dock,", 1))
+    plot.plot(out)
+    assert len(read_csv(out / "timeline.csv")) == 11
 
 
 def test_hand_run_is_what_its_docstring_says():
