@@ -295,6 +295,27 @@ def test_job_apply_refuses_an_evidence_id_that_is_not_a_task():
     assert j.evidence == [] and j.report() == {}
 
 
+def test_job_apply_refuses_another_jobs_evidence():
+    j = job("dock", ["c000001"])  # T0/d1
+    for eid in ("T0/d2/r1.0/task", "T1/d1/r1.0/task", "T0/d10/r1.0/task", "T0/d1/r1.0/task/x"):
+        with pytest.raises(ValueError, match="evidence"):
+            j.apply("dock", "c000001", {"estimate": -8.4}, evidence=(eid, "sha256:a"))
+    assert j.evidence == [] and j.report() == {}
+
+
+def test_target_records_docks_and_the_latest_exhaustiveness():
+    s = fresh_target()
+    s.apply_screen([("c000001", -9.0), ("c000002", -9.1)])
+    j = JobState("T0/d1", s, "dock", ["c000001", "c000002"])
+    j.apply("dock", "c000001", {"estimate": -8.4})
+    j.apply("dock", "c000001", {"estimate": -8.6})
+    j.apply("dock", "c000002", {"estimate": -9.3})
+    j.finish()
+    assert s.docks == {"c000001": 2, "c000002": 1}
+    assert s.dock_exh == {"c000001": 4, "c000002": 1}
+    assert s.docked == {"c000001": -8.6, "c000002": -9.3}
+
+
 def test_finish_passes_the_report_evidence_to_the_target():
     s = fresh_target()
     j = cg_job(s, ["c000001"])

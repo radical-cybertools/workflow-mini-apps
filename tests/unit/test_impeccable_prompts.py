@@ -252,12 +252,23 @@ def test_system_prompts_are_versioned():
 # ---- trim
 
 
-def coordinator_trim(state):
+def coordinator_trim(*states):
     return make_trim(
         "coordinator",
-        lookup={"T0": state}.__getitem__,
+        lookup={f"T{s.t}": s for s in states}.__getitem__,
         registry=JobRegistry(),
         emit_started=no_emit,
+    )
+
+
+def executor_trim(*jobs):
+    runs = iter(f"dock:run-{i}" for i in range(100))
+    return make_trim(
+        "executor",
+        lookup={j.job_id: j for j in jobs}.__getitem__,
+        registry=JobRegistry(),
+        emit_started=no_emit,
+        current_agent=lambda: next(runs),
     )
 
 
@@ -353,14 +364,7 @@ def test_an_admitted_call_resets_the_refusal_count():
 
 
 def test_other_failures_are_not_refusals():
-    j = dock_job()
-    trim = make_trim(
-        "executor",
-        lookup={"T0/d3": j}.__getitem__,
-        registry=JobRegistry(),
-        emit_started=no_emit,
-        current_agent=lambda: "dock:x",
-    )
+    trim = executor_trim(dock_job())
     failed = result("dock failed: RuntimeError: worker lost")
     obs = trim([marker_msg("T0/d3"), call("dock", {"compound": "c000001"}), failed])
     obs = trim([obs[0], call("dock", {"compound": "c000001"}), failed])
@@ -368,14 +372,7 @@ def test_other_failures_are_not_refusals():
 
 
 def test_a_reply_with_one_admitted_call_is_not_all_refused():
-    j = dock_job()
-    trim = make_trim(
-        "executor",
-        lookup={"T0/d3": j}.__getitem__,
-        registry=JobRegistry(),
-        emit_started=no_emit,
-        current_agent=lambda: "dock:x",
-    )
+    trim = executor_trim(dock_job())
     reply = calls(("a", "dock", {"compound": "c000001"}), ("b", "dock", {"compound": "c000009"}))
     refused = result("dock failed: Refused: c000009 is not in this job", "b")
     obs = trim([marker_msg("T0/d3"), reply, result('{"estimate": -8.0}', "a"), refused])
@@ -396,17 +393,157 @@ def test_trim_ends_a_target_with_nothing_allowed():
 
 
 def test_executor_trim_without_budget_offers_only_report():
-    j = dock_job(budget=0.0)
-    trim = make_trim(
-        "executor",
-        lookup={"T0/d3": j}.__getitem__,
-        registry=JobRegistry(),
-        emit_started=no_emit,
-        current_agent=lambda: "dock:x",
-    )
-    out = trim([marker_msg("T0/d3")])
+    out = executor_trim(dock_job(budget=0.0))([marker_msg("T0/d3")])
     lines = allowed_lines(out[0]["content"])
     assert len(lines) == 1 and lines[0].startswith("- report(compounds): ")
+
+
+# ---- fix round 1
+
+
+def reference_lines(text):
+    lines = text.splitlines()
+    if "Reference data (compound_info):" not in lines:
+        return []
+    start = lines.index("Reference data (compound_info):")
+    out = []
+    for line in lines[start + 1 :]:
+        if not line.startswith("  c"):
+            break
+        out.append(line)
+    return out
+
+
+def test_executor_trim_carries_compound_info_results():
+    j = dock_job()
+    other = dock_job(job_id="T0/d4")
+    trim = executor_trim(j, other)
+    info = result('{"mw": 350.1, "logp": 2.3}')
+    obs = trim([marker_msg("T0/d3"), call("compound_info", {"compound": "c000001"}), info])
+    text = obs[0]["content"]
+    assert reference_lines(text) == ['  c000001: {"logp": 2.3, "mw": 350.1}']
+    assert parse_marker(text)["obs"] == executor_observation(j)[2]  # outside obs_hash
+    # kept on later trims; the latest result per compound wins; a failed lookup adds nothing
+    newer = result('{"mw": 351.0}')
+    obs = trim([obs[0], call("compound_info", {"compound": "c000001"}), newer])
+    reply = calls(
+        ("a", "compound_info", {"compound": "c000002"}),
+        ("b", "dock", {"compound": "c000002", "exhaustiveness": 1}),
+    )
+    down = result("compound_info failed: RuntimeError: service down", "a")
+    obs = trim([obs[0], reply, down, result('{"estimate": -8.0}', "b")])
+    assert reference_lines(obs[0]["content"]) == ['  c000001: {"mw": 351.0}']
+    # per job: another job of the same trim sees none of it
+    assert reference_lines(trim([marker_msg("T0/d4")])[0]["content"]) == []
+
+
+def test_an_ended_target_ends_with_its_outcome_before_the_refusal_count():
+    s = target_after_screen()
+    trim = coordinator_trim(s)
+    refused = result("send failed: failed: not sent: refused: Refused: c000001 is not docked")
+    obs = trim([marker_msg("T0"), call("send", {"agent_id": "cg"}), refused])
+    s.outcome = "deadline"
+    with pytest.raises(TargetEnd) as end:
+        trim([obs[0], call("send", {"agent_id": "cg"}), refused])
+    assert end.value.outcome == "deadline"
+    j = dock_job()
+    j.target.outcome = "deadline"
+    with pytest.raises(TargetEnd) as end:
+        executor_trim(j)([marker_msg("T0/d3")])
+    assert end.value.outcome == "deadline"
+
+
+def test_docked_lines_carry_se_and_dock_count():
+    s = target_after_screen()
+    a, b = sorted(s.screened)[:2]
+    j = JobState("T0/d1", s, "dock", [a, b])
+    j.apply("dock", a, {"estimate": -8.4})
+    j.apply("dock", a, {"estimate": -8.6})
+    j.apply("dock", b, {"estimate": -9.3})
+    j.finish()
+    lines = coordinator_observation(s, last=None)[0].splitlines()
+    assert f"  {a}  -8.600  se {SMALL.sigma_s1_exh4:.3f}  docks 2" in lines
+    assert f"  {b}  -9.300  se {SMALL.sigma_s1_exh1:.3f}  docks 1" in lines
+
+
+def test_cg_executor_observation():
+    s = target_after_screen()
+    cid = sorted(s.screened)[0]
+    s.docked[cid] = -9.0
+    s.cg[cid] = [-9.3]
+    j = JobState("T0/d5", s, "cg", [cid])
+    j.apply("esmacs_cg", cid, {"estimate": -9.1}, evidence=("T0/d5/r1.0/task", "sha256:a"))
+    text, ids, _ = executor_observation(j)
+    assert ids == ["T0/d5/r1.0/task"]
+    assert f"  {cid}: S3-CG -9.100 (se 0.700, sets 1 in this job, 1 before)" in text.splitlines()
+    assert f"standard error is above {SMALL.cg_refine_se:g}" in text
+    assert allowed_lines(text) == [
+        f"- esmacs_cg(compound): {cid}",
+        "- compound_info(compound): any compound of the job",
+        "- report(compounds): every compound of the job",
+    ]
+
+
+def test_fg_executor_observation():
+    s = target_after_screen()
+    cid = sorted(s.screened)[0]
+    s.docked[cid] = -9.0
+    s.cg[cid] = [-9.5]
+    s.rounds[cid] = [0.5, 0.26]
+    j = JobState("T0/d6", s, "fg", [cid])
+    j.apply("ddmd_round", cid, {"pose_shift": 0.13}, evidence=("T0/d6/r1.0/task", "sha256:a"))
+    text, _, _ = executor_observation(j)
+    want = (
+        f"  {cid}: no S3-FG set in this job (0 before); S2 rounds 1 in this job, 2 before, "
+        "last pose_shift 0.130"
+    )
+    assert want in text.splitlines()
+    assert allowed_lines(text) == [
+        f"- ddmd_round(compound): {cid}",
+        f"- esmacs_fg(compound): {cid}",
+        "- compound_info(compound): any compound of the job",
+    ]
+    j.apply("esmacs_fg", cid, {"estimate": -10.2}, evidence=("T0/d6/r2.0/task", "sha256:b"))
+    text, _, _ = executor_observation(j)
+    want = (
+        f"  {cid}: S3-FG -10.200 (se 0.300, sets 1 in this job, 0 before); S2 rounds 1 in this "
+        "job, 2 before, last pose_shift 0.130"
+    )
+    assert want in text.splitlines()
+    assert allowed_lines(text)[-1] == "- report(compounds): every compound of the job"
+
+
+def test_coordinator_shows_a_sends_report_as_its_last_result():
+    s = target_after_screen()
+    cid = sorted(s.screened)[0]
+    j = JobState("T0/d1", s, "dock", [cid])
+    j.apply("dock", cid, {"estimate": -8.9}, evidence=("T0/d1/r1.0/task", "sha256:a"))
+    j.finish(evidence=("T0/d1/report", digest(j.report())))
+    lines = coordinator_trim(s)([marker_msg("T0")])[0]["content"].splitlines()
+    assert f"Last result: send to dock (T0/d1/report): {cid} -8.900 se 1.000 n 1" in lines
+    s.cg[cid] = [-9.5]
+    s.apply_job(
+        {cid: {"estimate": -10.2, "se": 0.3, "n": 1, "rounds": 2}},
+        "fg",
+        evidence=("T0/d2/report", "sha256:r"),
+    )
+    lines = coordinator_trim(s)([marker_msg("T0")])[0]["content"].splitlines()
+    want = f"Last result: send to fg (T0/d2/report): {cid} -10.200 se 0.300 n 1 S2 rounds 2"
+    assert want in lines
+    s.apply_job({}, "cg", evidence=("T0/d3/report", "sha256:e"))
+    lines = coordinator_trim(s)([marker_msg("T0")])[0]["content"].splitlines()
+    assert "Last result: send to cg (T0/d3/report): no compound has a result" in lines
+
+
+def test_refusal_counts_are_per_agent():
+    t0, t1 = two_targets()
+    trim = coordinator_trim(t0, t1)
+    refused = result("screen failed: Refused: no batches left to screen")
+    obs0 = trim([marker_msg("T0"), call("screen", {}), refused])
+    trim([marker_msg("T1"), call("screen", {}), refused])  # T1's first: T0's does not count
+    with pytest.raises(TargetEnd) as end:
+        trim([obs0[0], call("screen", {}), refused])
+    assert end.value.outcome == "planner_invalid_output"
 
 
 # ---- the job registry

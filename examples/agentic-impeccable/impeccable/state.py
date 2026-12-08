@@ -28,7 +28,7 @@ STAGE_TOOLS = {
     "fg": ("ddmd_round", "esmacs_fg"),
 }
 _EPS = 1e-9
-_TASK_ID = re.compile(r"/r(?P<reply>\d+)\.(?P<index>\d+)/task$")  # an executor call's result
+_TASK_ID = re.compile(r"r(?P<reply>\d+)\.(?P<index>\d+)/task")  # a call's result, in its job
 
 
 class Refused(Exception):
@@ -57,6 +57,10 @@ class TargetState:
         self.next_batch: int = 0
         self.screened: dict[str, float] = {}  # ML1 estimate
         self.docked: dict[str, float] = {}  # latest S1 estimate
+        # S1 runs behind it, and the latest run's exhaustiveness: a compound's first dock runs
+        # at 1 and a re-dock at 4 (``JobState.check_tool``)
+        self.docks: dict[str, int] = {}
+        self.dock_exh: dict[str, int] = {}
         self.cg: dict[str, list[float]] = {}  # S3-CG set estimates
         self.rounds: dict[str, list[float]] = {}  # S2 pose_shift per round
         self.fg: dict[str, list[float]] = {}  # S3-FG set estimates
@@ -246,6 +250,9 @@ class TargetState:
             values = raw.get(cid, {}).get("values", [entry["estimate"]])
             if stage == "dock":
                 self.docked[cid] = entry["estimate"]
+                n = entry.get("n", len(values))
+                self.docks[cid] = n
+                self.dock_exh[cid] = 1 if n == 1 else 4
             elif stage == "cg":
                 self.cg.setdefault(cid, []).extend(values)
             elif stage == "fg":
@@ -345,9 +352,11 @@ class JobState:
         evidence, in call-index order."""
         at = None
         if evidence is not None:
-            at = _TASK_ID.search(evidence[0])
+            prefix, eid = f"{self.job_id}/", evidence[0]
+            if eid.startswith(prefix):
+                at = _TASK_ID.fullmatch(eid[len(prefix) :])
             if at is None:
-                raise ValueError(f"evidence {evidence[0]!r} is not an executor task's id")
+                raise ValueError(f"evidence {eid!r} is not a task of job {self.job_id}")
         if self._flight.get((tool, cid), 0) > 0:
             self._flight[(tool, cid)] -= 1
         if cid not in self.compounds:

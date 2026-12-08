@@ -12,7 +12,8 @@ sorted best first (lowest estimate, then compound id) and capped. Its last line 
 ``evidence`` the ids of the state's evidence, which the next decision cites (empty before the
 first result); ``obs_hash`` the digest of the agent, the evidence ``[[id, payload_hash], ...]``,
 the sorted allowed actions and the budget left. ``last``, the last action's results and
-refusals, is shown but stays out of the hash. The same state gives the same text and hash.
+refusals, and an executor's reference data (its ``compound_info`` results) are shown but stay
+out of the hash. The same state gives the same text and hash.
 
 A prompt or a template that changes bumps ``PROMPT_VERSION``."""
 
@@ -164,8 +165,11 @@ def coordinator_observation(
     batches = -(-cfg.library_size // cfg.ml1_batch)
 
     ml1 = [(state.screened[c], c, _e(state.screened[c])) for c in state.screened]
-    s1 = [(state.docked[c], c, _e(state.docked[c])) for c in state.docked]
-    s3cg, s3fg = [], []
+    s1, s3cg, s3fg = [], [], []
+    for c, est in state.docked.items():
+        # docked by hand, without a record (tests): one dock at exhaustiveness 1
+        se = cfg.sigma_s1_exh1 if state.dock_exh.get(c, 1) == 1 else cfg.sigma_s1_exh4
+        s1.append((est, c, f"{_e(est)}  se {_e(se)}  docks {state.docks.get(c, 1)}"))
     for c, sets in state.cg.items():
         mean, se = chem.mean_se(sets, cfg.sigma_cg)
         s3cg.append((mean, c, f"{_e(mean)}  se {_e(se)}  sets {len(sets)}"))
@@ -191,7 +195,7 @@ def coordinator_observation(
             CAPS["ML1"],
         ),
         *_section(
-            "Docked, no S3-CG yet (S1 estimate)",
+            "Docked, no S3-CG yet (S1 estimate, se, docks)",
             [r for r in s1 if r[1] not in state.cg],
             CAPS["S1"],
         ),
@@ -280,10 +284,13 @@ def _compound(job: JobState, cid: str, report: dict) -> str:
     return text
 
 
-def executor_observation(job: JobState, last: dict | None = None) -> tuple[str, list[str], str]:
+def executor_observation(
+    job: JobState, last: dict | None = None, reference: dict[str, str] | None = None
+) -> tuple[str, list[str], str]:
     """An executor's observation of its job: ``(text, evidence_ids, obs_hash)``. ``last``:
     ``{"results": JobState.last_results, "refused": [{"tool", "args", "reason"}]}``, or
-    None."""
+    None. ``reference``: the job's latest ``compound_info`` result per compound, as text; like
+    ``last`` it is shown but stays out of the hash."""
     cfg, tgt = job.cfg, job.target
     allowed, calls = _executor_allowed(job)
     costs = {
@@ -311,6 +318,14 @@ def executor_observation(job: JobState, last: dict | None = None) -> tuple[str, 
         "",
         "Results so far:",
         *(f"  {cid}: {_compound(job, cid, report)}" for cid in job.compounds),
+    ]
+    if reference:
+        lines += [
+            "",
+            "Reference data (compound_info):",
+            *(f"  {cid}: {reference[cid]}" for cid in sorted(reference)),
+        ]
+    lines += [
         "",
         *_last(last, _executor_result),
         "",
@@ -377,11 +392,11 @@ def _refusal(content: object) -> str | None:
     return reason if isinstance(reason, str) else str(reason)
 
 
-def _replies(tail: list[dict]) -> list[list[tuple[str, object, str | None]]]:
+def _replies(tail: list[dict]) -> list[list[tuple[str, object, str | None, object]]]:
     """Each reply in ``tail`` (an assistant message with tool calls and the tool messages after
-    it): per result, the call's tool, its arguments and the refusal's reason (None if not
-    refused)."""
-    out: list[list[tuple[str, object, str | None]]] = []
+    it): per result, the call's tool, its arguments, the refusal's reason (None if not
+    refused) and the result's content."""
+    out: list[list[tuple[str, object, str | None, object]]] = []
     fns: dict = {}
     for m in tail:
         if m.get("role") == "assistant" and m.get("tool_calls"):
@@ -393,8 +408,23 @@ def _replies(tail: list[dict]) -> list[list[tuple[str, object, str | None]]]:
                 args = json.loads(fn.get("arguments") or "{}")
             except ValueError:
                 args = fn.get("arguments")
-            out[-1].append((fn.get("name", "?"), args, _refusal(m.get("content"))))
+            content = m.get("content")
+            out[-1].append((fn.get("name", "?"), args, _refusal(content), content))
     return out
+
+
+def _looked_up(tool: str, args: object, content: object) -> tuple[str, str] | None:
+    """A ``compound_info`` call that returned: ``(compound, its result as text)``, the JSON
+    with sorted keys when it is JSON. A refused or failed call gives None."""
+    cid = args.get("compound") if isinstance(args, dict) else None
+    if tool != "compound_info" or not isinstance(cid, str) or not isinstance(content, str):
+        return None
+    if content.startswith((f"{tool} failed: ", "Error: ")):  # Flowgentic's failures
+        return None
+    try:
+        return cid, json.dumps(json.loads(content), sort_keys=True)
+    except ValueError:
+        return cid, content.strip()
 
 
 def make_trim(
@@ -407,20 +437,23 @@ def make_trim(
     """The ``trim`` of one level's ``LoopRunner``: it replaces the history with one user
     message, the agent's observation rebuilt from its state (``lookup(agent id)``), with the
     reasons of the calls the dropped tail shows refused and the state's last applied results
-    as ``last``. The agent id is read from the marker of the history's first message.
+    as ``last``. The agent id is read from the marker of the history's first message. An
+    executor's observation also keeps, per job, the latest ``compound_info`` result per
+    compound that a dropped tail held (``reference``).
 
     An executor's first trim pairs ``current_agent()`` (Flowgentic's run id) with its job in
     ``registry`` and calls ``emit_started(job id)``, once per job. Before a model call it
-    raises ``TargetEnd``: ``planner_invalid_output`` once the agent's replies were all refused
-    ``max_attempts`` times in a row (a reply with a call not refused resets the count); for a
-    coordinator, its target's ``outcome`` if set, else ``budget_exhausted`` when nothing is
-    allowed. An executor with no allowed call gets an observation that allows only
-    ``report``."""
+    raises ``TargetEnd``: the target's ``outcome`` if one is set; else
+    ``planner_invalid_output`` once the agent's replies were all refused ``max_attempts`` times
+    in a row (a reply with a call not refused resets the count); else, for a coordinator,
+    ``budget_exhausted`` when nothing is allowed. An executor with no allowed call gets an
+    observation that allows only ``report``."""
     if level not in LEVELS:
         raise ValueError(f"unknown level {level!r}; use one of {list(LEVELS)}")
     if level == "executor" and current_agent is None:
         raise ValueError("an executor's trim needs current_agent, the run id source")
     in_a_row: dict[str, int] = {}
+    reference: dict[str, dict[str, str]] = {}  # job id -> compound -> compound_info result
 
     def trim(messages: list[dict]) -> list[dict]:
         if not messages:
@@ -435,26 +468,30 @@ def make_trim(
             registry.register(run_id, agent)
             emit_started(agent)
         refused = []
+        known = reference.setdefault(agent, {}) if level == "executor" else {}
         for reply in _replies(messages[1:]):
-            refused += [
-                {"tool": t, "args": a, "reason": why} for t, a, why in reply if why is not None
-            ]
-            if reply and all(why is not None for _, _, why in reply):
+            for tool, args, why, content in reply:
+                if why is not None:
+                    refused.append({"tool": tool, "args": args, "reason": why})
+                elif level == "executor" and (found := _looked_up(tool, args, content)):
+                    known[found[0]] = found[1]
+            if reply and all(why is not None for _, _, why, _ in reply):
                 in_a_row[agent] = in_a_row.get(agent, 0) + 1
             else:
                 in_a_row[agent] = 0
+        target = state if level == "coordinator" else state.target
+        if target.outcome is not None:
+            raise TargetEnd(target.outcome)
         if in_a_row.get(agent, 0) >= state.cfg.max_attempts:
             raise TargetEnd("planner_invalid_output")
         if level == "coordinator":
-            if state.outcome is not None:
-                raise TargetEnd(state.outcome)
             if not state.allowed():
                 raise TargetEnd("budget_exhausted")
             results = [] if state.last_result is None else [state.last_result]
             text = coordinator_observation(state, {"results": results, "refused": refused})[0]
         else:
             last = {"results": list(state.last_results), "refused": refused}
-            text = executor_observation(state, last)[0]
+            text = executor_observation(state, last, reference=known)[0]
         return [{"role": "user", "content": text}]
 
     return trim
