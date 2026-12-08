@@ -741,6 +741,49 @@ def test_pairs_live_minus_replay():
     assert pair["reasons"] == "outcomes differ: T0"
 
 
+def _replies(run_dir, replies):
+    (run_dir / "model").mkdir(parents=True, exist_ok=True)
+    lines = "".join(json.dumps(r) + "\n" for r in replies)
+    (run_dir / "model" / "replies.jsonl").write_text(lines)
+
+
+def test_a_live_runs_lookups_and_its_replay_has_none(tmp_path):
+    """The reference lookups each run made, as its records give them: the ``compound_info``
+    calls of its accepted model replies (model/replies.jsonl), a warm-up's and a rejected
+    reply's aside. In runs.csv and per run in report.md, whose pairs say that live minus
+    replay holds them, as a replay makes none."""
+    info = {"name": "compound_info", "args": {"compound": "c1"}}
+    dock = {"name": "dock", "args": {"compound": "c1", "exhaustiveness": 1}}
+    live = entry(live_run(tmp_path / "live"))
+    _replies(
+        tmp_path / "live",
+        [
+            {"level": "executor", "actor": "warmup", "accepted": True, "tool_calls": [info]},
+            {"level": "executor", "actor": "live", "accepted": True, "tool_calls": [info, info]},
+            {"level": "executor", "actor": "live", "accepted": False, "tool_calls": [info]},
+            {"level": "executor", "actor": "live", "accepted": True, "tool_calls": [dock, info]},
+            {"level": "coordinator", "actor": "live", "accepted": True, "tool_calls": []},
+        ],
+    )
+    replay = replay_entry()
+    replay.run.run_dir = tmp_path / "replay"
+    _replies(
+        tmp_path / "replay",
+        [{"level": "executor", "actor": "replay", "accepted": True, "tool_calls": [dock]}],
+    )
+    replay.live = live
+    runs = {r["run_id"]: r for r in analyze.run_table([live, replay])}
+    assert (runs["live-1"]["lookups"], runs["replay-1"]["lookups"]) == (3, 0)
+    (fixture,) = analyze.run_table([entry(hand_run())])  # no replies file: not known
+    assert fixture["lookups"] is None
+    report = analyze.report([live, replay])
+    listed = report.split("## Runs")[1].split("\n## ")[0]
+    assert "`S1.or` (S1.or): run live-1" in listed and "reference lookups 3" in listed
+    assert "reference lookups 0" in listed
+    pairs = report.split("## Pairs")[1].split("\n## ")[0]
+    assert "A replay makes no reference lookups" in pairs
+
+
 def test_write_puts_the_five_files(tmp_path):
     out = tmp_path / "derived"
     analyze.write([entry(hand_run())], out)

@@ -53,6 +53,9 @@ Per run:
   cancelled, cut by the run's deadline), refused calls; coverage, the part of the decisions
   an interval applies to that has it, and of a live level's decisions those with their model
   call; OpenRouter's tokens and cost, every attempt and the warm-up included.
+- ``lookups``: the reference lookups (``compound_info`` calls) of the run's accepted model
+  replies, from ``model/replies.jsonl``. A replay makes none, so live minus replay holds a live
+  run's lookups and the model turns they add.
 - The warm-up, apart (it is inside the run's window, before ``RunStarted``): from the run's
   ``warmup.json``, its wait for the run's reference MCP server (seconds), then its tasks (how
   many; first submission to last end, wall clock); and its model calls from the trace (how
@@ -79,6 +82,7 @@ from .metrics import (
 
 LEVELS = ("coordinator", "executor")
 WARMUP = "warmup"  # a warm-up model call's actor: not a decision
+LOOKUP = "compound_info"  # an executor's reference lookup: not a decision
 STAGE_TOOLS = ("ml1", *TASK_TOOLS)  # each task's tool; ml1 is the screen's
 SEND_STAGES = ("dock", "cg", "fg")
 INTERVALS = ("edec1_s", "edec2_s", "edec2_first_task_s", "ed6_s", "ec4_s", "barrier_wait_s")
@@ -344,6 +348,28 @@ def union_h(windows) -> float:
     return total / 3600
 
 
+def _replies(run: Run) -> list:
+    """``model/replies.jsonl``'s records: every model reply, one per attempt. OSError,
+    TypeError (no run directory) or ValueError when it cannot be read."""
+    text = (run.run_dir / "model" / "replies.jsonl").read_text(encoding="utf-8")
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def lookups(run: Run) -> int | None:
+    """The run's reference lookups: the ``compound_info`` calls (``LOOKUP``) of its accepted
+    model replies, the warm-up's aside, a refused one included. A replay makes none, as a
+    lookup is no committed decision. None when ``model/replies.jsonl`` cannot be read."""
+    try:
+        replies = _replies(run)
+    except (OSError, TypeError, ValueError):
+        return None
+    accepted = [
+        r for r in replies if isinstance(r, dict) and r.get("accepted") and r.get("actor") != WARMUP
+    ]
+    calls = [c for r in accepted for c in r.get("tool_calls") or () if isinstance(c, dict)]
+    return sum(c.get("name") == LOOKUP for c in calls)
+
+
 def _er3_why(manifest: dict, unit: str) -> str:
     alloc = manifest.get("allocation")
     if not alloc:
@@ -366,8 +392,7 @@ def _openrouter(run: Run, ix: Index, why: dict) -> dict:
     out["openrouter_prompt_tokens"] = sum(c.get("prompt_tokens") or 0 for c in calls)
     out["openrouter_completion_tokens"] = sum(c.get("completion_tokens") or 0 for c in calls)
     try:
-        text = (run.run_dir / "model" / "replies.jsonl").read_text(encoding="utf-8")
-        replies = [json.loads(line) for line in text.splitlines() if line.strip()]
+        replies = _replies(run)
     except (OSError, TypeError, ValueError) as exc:
         why["OpenRouter cost"] = f"model/replies.jsonl unreadable: {exc}"
         return out

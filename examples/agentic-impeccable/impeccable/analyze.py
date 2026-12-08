@@ -20,7 +20,8 @@ replay that did not repeat its live run measured other work. Only included runs 
   included and why not; for an included run: elapsed times, targets per second, tasks and
   compounds per stage, branch counts, outcomes, allocated resource time and its share,
   coverage (the part of the decisions an interval applies to that has it), OpenRouter's
-  tokens and cost, its warm-up (the wait for its reference MCP server, tasks, model calls).
+  tokens and cost, its warm-up (the wait for its reference MCP server, tasks, model calls);
+  for every run, its reference lookups (``lookups``: none in a replay).
 - ``decisions.csv`` (``DECISION_COLUMNS``): one row per committed decision of the included runs,
   both levels (``measures.decisions``).
 - ``pairs.csv`` (``PAIR_COLUMNS``): each replay whose live run was given: the pair's verdict and,
@@ -54,6 +55,7 @@ from .measures import (
     UNIT,
     backend,
     decisions,
+    lookups,
     run_numbers,
     shares,
     summary,
@@ -79,7 +81,7 @@ RUN_COLUMNS = [
     *(f"outcome_{o}" for o in TERMINAL_OUTCOMES),
     *("er3_core_h", "er3_accel_h", "er3_share"),
     *(f"coverage_{m.lower()}" for m in COVERED),
-    *("coverage_model_call", "model_calls_linked_by_time"),
+    *("coverage_model_call", "model_calls_linked_by_time", "lookups"),
     *("openrouter_prompt_tokens", "openrouter_completion_tokens", "openrouter_cost_usd"),
     *("warmup_reference_s", "warmup_tasks", "warmup_tasks_s"),
     *("warmup_model_calls", "warmup_model_s"),
@@ -221,6 +223,7 @@ def run_table(entries: list[Entry]) -> list[dict]:
             validator=e.verdict.outcome,
             included=e.included,
             excluded_because=e.excluded_because,
+            lookups=lookups(e.run),
         )
         n = nums.get(id(e))
         if n is not None:

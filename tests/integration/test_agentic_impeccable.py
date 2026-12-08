@@ -3023,8 +3023,10 @@ def test_compound_info_through_the_reference_service(tmp_path, fixture_decisions
     answers ``compound_info_value`` for the target's seed, which the executor's next observation
     shows; it takes no decision and no budget (the run's decisions, budget in their hashes, are
     the fixture run's). On a compound not of the job it is refused, with a DecisionRejected,
-    and the reason reaches the next observation."""
+    and the reason reaches the next observation. The run's records give both lookups, the
+    refused one included (``measures.lookups``, from model/replies.jsonl)."""
     from impeccable.mcp_server import compound_info_value
+    from impeccable.measures import lookups
 
     asked = {}
 
@@ -3046,6 +3048,7 @@ def test_compound_info_through_the_reference_service(tmp_path, fixture_decisions
     assert rejected == [("executor", "compound_info")]
     assert decided(run.decisions, "T0") == decided(fixture_decisions, "T0")
     assert (run_dir / "mcp-server.log").exists()
+    assert lookups(run) == 2
 
 
 def test_compound_info_never_leaks_true_dg():

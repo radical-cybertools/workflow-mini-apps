@@ -208,8 +208,9 @@ up before `RunStarted`, and no lookup pays its start-up. Its output goes to `mcp
 stops at the run's end.
 
 Only a live executor calls `compound_info`. It costs no budget and does not change the evidence.
-A fixture or replay run starts the server all the same, so a live run and its replay run beside
-the same services.
+A fixture or replay run starts the same server, but makes no lookups: a lookup is not a
+committed decision, so a replay has none to repeat. `analyze` counts each run's lookups
+(`runs.csv`'s `lookups`, and `report.md`).
 
 ## The Dragon runtime
 
@@ -328,6 +329,7 @@ A run passes at `valid` or `valid, metric unavailable`. `run` itself runs the va
 the tool calls the run committed for that agent and model call. First the replay checks that the
 evidence ids and hashes in the new observation match the recorded ones. There is no inference
 and no sleep. The calls are committed and run as in any run, on the same engine and services.
+A `compound_info` lookup is not a committed call, so the replay makes none (see [Limits](#limits)).
 Any difference ends the target `replay_mismatch`.
 
 `--admit` may differ, so a replay can run the targets one at a time or all together. The
@@ -351,6 +353,8 @@ Without Flowgentic, the tests that need it skip. CI runs them all in the job
 - The evidence is synthetic. The numbers describe the runtime, not IMPECCABLE's science; none is
   a scientific result.
 - A replay reproduces decisions, not model latency: it has no inference.
+- A replay makes no reference lookups. So live minus replay (`pairs.csv`), and a live run's
+  EDec1, include the live run's `compound_info` round trips and the model turns they add.
 - EW1 in a run cut by its own deadline leaves out the tasks cut while running: the trace records
   no start for them. EW1 can then be shorter than the time the workers were busy.
 - Intervals across clock domains are unavailable: tasks on another node, and OpenRouter's own

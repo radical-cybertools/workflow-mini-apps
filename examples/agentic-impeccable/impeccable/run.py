@@ -21,7 +21,7 @@ the driver waits for its service before the warm-up, so that it is up before ``R
 every mode alike and no lookup pays its start-up among the targets; it is stopped at the run's
 end. Only a live planner calls ``compound_info`` (the fixture's rule never does, and a replay
 gives only committed calls, which a lookup is not); a fixture or replay run has the server all
-the same, so that a live run and its replay run beside the same services.
+the same, idle: a replay makes none of its live run's lookups.
 
 The engine's backend comes from the run's runtime (``make_backend``, recorded in run.json):
 ``concurrent``, threads of the run's process; ``dragon``, RHAPSODY's

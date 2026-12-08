@@ -92,14 +92,16 @@ def _what_is_verified(included: list["Entry"]) -> list[str]:
     return lines
 
 
-def _runs_section(entries: list["Entry"]) -> list[str]:
+def _runs_section(entries: list["Entry"], runs: list[dict]) -> list[str]:
     lines = [
         "## Runs",
         "",
-        "Every attempted run, in the order given; the validator was run again on each.",
+        "Every attempted run, in the order given; the validator was run again on each. Its "
+        "reference lookups: the `compound_info` calls of its accepted model replies "
+        "(model/replies.jsonl; – where it cannot be read).",
         "",
     ]
-    for e in entries:
+    for e, row in zip(entries, runs, strict=True):
         m = e.manifest
         n = len(m.get("targets") or [])
         state = "Included." if e.included else "Excluded (see Exclusions)."
@@ -107,7 +109,7 @@ def _runs_section(entries: list["Entry"]) -> list[str]:
             f"- `{e.setting}` ({e.path}): run {e.run_id}, mode {m.get('mode')}, {n} "
             f"target{'s' if n != 1 else ''}, admit {m.get('admit')}, runtime "
             f"{m.get('runtime')}; planner backend: {backend(m)}; outcomes: {_outcomes(m)}; "
-            f"validator: {e.verdict.outcome}. {state}"
+            f"validator: {e.verdict.outcome}; reference lookups {fmt(row['lookups'])}. {state}"
         )
     return lines
 
@@ -128,7 +130,14 @@ def _exclusions_section(entries: list["Entry"]) -> list[str]:
 
 
 def _pairs_section(pairs: list[dict]) -> list[str]:
-    lines = ["## Pairs", "", "Each replay with its live run, matched by ids; live minus replay."]
+    lines = [
+        "## Pairs",
+        "",
+        "Each replay with its live run, matched by ids; live minus replay. A replay makes no "
+        "reference lookups (`compound_info`), as a lookup is no committed decision: live minus "
+        "replay holds the live run's lookups (listed with each run above), their round trips to "
+        "the reference MCP server and the model turns they add.",
+    ]
     if not pairs:
         return [*lines, "", "No replay was given with its live run."]
     lines.append("")
@@ -346,7 +355,7 @@ def render(entries: list["Entry"], runs: list[dict], pairs: list[dict], metrics:
     lines = [f"# agentic-impeccable: {k} attempted run{'s' if k != 1 else ''}", ""]
     lines += _what_is_verified(included)
     for section in (
-        _runs_section(entries),
+        _runs_section(entries, runs),
         _exclusions_section(entries),
         _pairs_section(pairs),
         _coverage_section(included, runs),
