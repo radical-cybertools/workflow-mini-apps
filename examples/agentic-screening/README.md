@@ -253,6 +253,15 @@ A row without one of these fails the check, and so does a row where a count (`mo
 - **A tool request cut off (Dragon 0.15).** Dragon's agent loop repairs a final answer whose JSON is cut off before its last closing brace, but not a tool request: such a reply fails its agent's turn. Such replies have run to the token limit (`max_tokens`). The checks stay strict: the failed turn counts in `turns_failed`, and the check of the model calls fails and names the agent (`a turn failed`).
 - **The rows.** Where the listener heard none of an agent's replies but the agent called `simulate`, `analyze`, `note` or `report`, its row has None for what only the listener counts: `wrong_key_calls`, `thinking_tokens` and `think_calls`. On the local side the rows are as before.
 
+**Explicit starting inputs.** Every task repeats the actual candidate ID and target property
+in `MATERIAL_ID` and `TARGET_PROPERTY` fields and states that the ID is already supplied.
+Lookup-based tasks request the first lookup with that exact ID; no-lookup tasks retain their
+starting conditions and request a simulation. This addresses models asking for an identifier
+that was already in the task. The prompt is the same for every engine, with no engine-specific
+tool names or reply format. These are application prompt changes, not changes to AUTONMI or
+the runtime. They do not supply simulation results or a report receipt, and all verification
+checks remain in force.
+
 **Run it.** `--remote FILE` runs the agents remote-side. FILE is a JSON object of AUTONMI's `RemoteAgents` fields (`autonmi.remote`, as in AUTONMI's `docs/concepts/remote-agents.md`): `pipelines` is a list of `Pipeline` fields, and `pipeline` a name, or a list of names, one per population. For Dragon's engine on one node with Qwen3-8B on one GPU:
 
 ```json
