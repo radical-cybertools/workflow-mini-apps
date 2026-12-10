@@ -41,11 +41,12 @@ from __future__ import annotations
 import json
 import re
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from autonmi.agent import AgentSpec, Check, PopulationContext, ToolAgent
-from flowgentic.host import current_agent  # the agent an inline tool runs for
+from flowgentic.host import current_agent as _flowgentic_agent
 from flowgentic.tools import TaskRecord, mcp_tool, task_tool
 from pydantic import BaseModel, Field
 
@@ -63,6 +64,14 @@ from .sim import run_simulation
 from .stub import ScreeningStub, decision_call
 from .tools import Budget, SimulateArgs
 from .verify import overruns, read_reports, verify
+
+_native_agent_id: ContextVar[str | None] = ContextVar("screening_native_agent", default=None)
+
+
+def current_agent():
+    """Resolve identity for either Flowgentic tools or the opt-in native adapter."""
+    return _native_agent_id.get() or _flowgentic_agent()
+
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 

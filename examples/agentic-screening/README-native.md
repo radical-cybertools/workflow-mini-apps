@@ -1,0 +1,42 @@
+# Experimental native screening adapter
+
+`screening.native` implements a Dragon ToolRegistry for the four screening tools.
+It requires AUTONMI's opt-in native_tools support. The default application stays
+unchanged. This is a screening-specific experiment, not a generic replacement for
+Flowgentic's ToolRuntime.
+
+The native adapter reuses Screening.build's simulation preparation and completion
+callback, analyze, report and receipt logic. A small context-local identity shim in
+agent.py lets those closures resolve a native agent's ID without changing
+Flowgentic's private context. Simulation requests go to a node-local Dragon queue
+served by a shared process pool. Results update the original Record fields, which
+are persisted in the campaign store and restored for the original rows/verification.
+Blocking store operations in the reused inline tools run off the agent event loop.
+Resources attach lazily once per agent execution process.
+
+The lookup tool executes physics.lookup locally after the same emulated latency;
+it does not contact a real MCP server. Native tools have the same app__ names and
+argument types, but use native function-derived schemas/descriptions rather than
+MCP discovery. These differences must be considered when interpreting model behavior.
+
+Thinking-gain and notebook configurations are refused by this pilot. Simulation
+execution bypasses AsyncFlow task admission, cancellation and task accounting;
+TaskRecord-shaped callbacks here update application state only and do not claim
+an AsyncFlow task executed. Native work that was admitted can outlive an agent's
+cancelled wait. There is no native task retry/deduplication contract in this pilot.
+Original strict task-accounting checks are retained and can fail; agent/report
+validity is evaluated separately, and must never be substituted for an AsyncFlow
+conformance result.
+
+The service owner must provide a serialized directory descriptor in
+native_tool_context['directory']. It contains the campaign store specification,
+Benchmark dictionary and a queue per execution hostname. Node-local simulation
+pools are owned and stopped by the experiment launcher, not one pool per agent.
+The configured budget is 96 simulation processes per node, shared by populations.
+Existing population engines are still initialized but are not used for native
+simulation tasks, adding overhead that should be accounted for in measurements.
+
+Tests exercise lookup, real simulation computation into a memory store, analysis,
+report receipt, record round-tripping and budget enforcement. Native multi-node
+transport and Muse throughput require compute-node experiments. No performance
+improvement is claimed by this implementation alone.
