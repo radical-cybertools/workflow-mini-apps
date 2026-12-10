@@ -32,6 +32,11 @@ Original strict task-accounting checks are retained and can fail; agent/report
 validity is evaluated separately, and must never be substituted for an AsyncFlow
 conformance result.
 
+The native store uses Dragon's dictionary directly, with one client per calling
+thread and a private key prefix. It does not require RaDEX. The startup smoke test
+must run a simulation on each node and read its tensor from the campaign process
+before model loading; a local-only test cannot catch isolated memory stores.
+
 The service owner must provide a serialized directory descriptor in
 native_tool_context['directory']. It contains the campaign store specification,
 Benchmark dictionary and a queue per execution hostname. Node-local simulation
