@@ -8,6 +8,7 @@ No external MCP lookup is performed: its deterministic latency/data are emulated
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
@@ -29,6 +30,43 @@ from .sim import run_simulation
 
 registry = ToolRegistry()
 _resources = {}
+_stores = {}
+
+
+class NativeStore:
+    """Minimal screening store over DDict, with a client per calling thread."""
+
+    def __init__(self, descriptor):
+        self.descriptor = descriptor
+        self.local = threading.local()
+
+    def dictionary(self):
+        if not hasattr(self.local, "client"):
+            self.local.client = DDict.attach(self.descriptor)
+        return self.local.client
+
+    def get(self, key, default=None):
+        try:
+            return self.dictionary()["screening-store/" + key]
+        except KeyError:
+            return default
+
+    def put(self, key, value):
+        self.dictionary()["screening-store/" + key] = value
+
+    def get_tensor(self, key):
+        return self.dictionary()["screening-store/" + key]
+
+    def put_tensor(self, key, value):
+        self.put(key, value)
+
+
+def native_store(spec):
+    if not spec.startswith("dragon-native:"):
+        return open_store(spec)
+    if spec not in _stores:
+        _stores[spec] = NativeStore(spec.split(":", 1)[1])
+    return _stores[spec]
 
 
 def record_value(record):
@@ -58,7 +96,7 @@ class NativeScreening(Screening):
         if shared_spec.startswith("memory:"):
             raise ValueError("Native screening requires a shared store, not process-local memory")
         self.directory["config"] = {"store_spec": shared_spec, "bench": asdict(self.knobs)}
-        shared_store = open_store(shared_spec)
+        shared_store = native_store(shared_spec)
         agent = super().build(pop)
 
         def nudge(cid):
@@ -70,7 +108,7 @@ class NativeScreening(Screening):
         return replace(agent, tools=[], on_task=None, on_call=None, model_kwargs=None, nudge=nudge)
 
     def rows(self, pop):
-        shared_store = open_store(self.directory["native_store_spec"])
+        shared_store = native_store(self.directory["native_store_spec"])
         for cid in pop.agent_ids:
             value = shared_store.get(f"native/record/{cid}", None)
             if value is not None:
@@ -86,7 +124,7 @@ class Resources:
         cfg = self.directory["config"]
         self.bench = Benchmark.from_dict(cfg["bench"])
         self.store_spec = cfg["store_spec"]
-        self.store = open_store(self.store_spec)
+        self.store = native_store(self.store_spec)
         self.queue = self.directory[f"queue/{current().hostname}"]
         self.replies = SharedReplyRouter(capacity=8192)
         self.io = ThreadPoolExecutor(max_workers=32, thread_name_prefix="screening-native-io")
@@ -197,6 +235,9 @@ async def app__report(temperature: float, doping: float, score: float) -> str:
 
 def simulation_worker(queue):
     """Serve simulation requests until STOP, returning errors rather than losing replies."""
+    from . import sim
+
+    sim.open_store = native_store
     while True:
         request = queue.get()
         if request == "STOP":

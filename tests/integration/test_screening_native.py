@@ -14,6 +14,27 @@ from screening.benchmark import Benchmark
 from screening.sim import run_simulation
 
 
+def test_native_store_uses_a_thread_local_ddict_client(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    dictionary = {}
+    attachments = []
+
+    def attach(descriptor):
+        attachments.append(descriptor)
+        return dictionary
+
+    monkeypatch.setattr(native.DDict, "attach", attach)
+    store = native.NativeStore("descriptor")
+    store.put("report/a", {"ok": True})
+    assert store.get("report/a") == {"ok": True}
+    assert store.get("missing", "default") == "default"
+    with ThreadPoolExecutor(1) as pool:
+        assert pool.submit(store.get, "report/a").result() == {"ok": True}
+    assert attachments == ["descriptor", "descriptor"]
+    assert "screening-store/report/a" in dictionary
+
+
 def test_native_rows_import_records_and_reports_from_a_distinct_store(monkeypatch):
     shared = open_store("memory:native-shared-regression")
     campaign = open_store("memory:native-campaign-regression")
