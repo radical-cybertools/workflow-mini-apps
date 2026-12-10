@@ -54,11 +54,15 @@ class NativeScreening(Screening):
     def build(self, pop):
         if self.knobs.think_budget or self.knobs.plan_calls:
             raise ValueError("Native pilot supports neither thinking-gain nor notebook tools")
-        self.directory["config"] = {"store_spec": pop.store_spec, "bench": asdict(self.knobs)}
+        shared_spec = self.directory["native_store_spec"]
+        if shared_spec.startswith("memory:"):
+            raise ValueError("Native screening requires a shared store, not process-local memory")
+        self.directory["config"] = {"store_spec": shared_spec, "bench": asdict(self.knobs)}
+        shared_store = open_store(shared_spec)
         agent = super().build(pop)
 
         def nudge(cid):
-            value = pop.store.get(f"native/record/{cid}", None)
+            value = shared_store.get(f"native/record/{cid}", None)
             if value is not None and value["report"] is not None:
                 return None
             return NUDGE
@@ -66,10 +70,13 @@ class NativeScreening(Screening):
         return replace(agent, tools=[], on_task=None, on_call=None, model_kwargs=None, nudge=nudge)
 
     def rows(self, pop):
+        shared_store = open_store(self.directory["native_store_spec"])
         for cid in pop.agent_ids:
-            value = pop.store.get(f"native/record/{cid}", None)
+            value = shared_store.get(f"native/record/{cid}", None)
             if value is not None:
                 pop.state["records"][cid] = restore_record(value)
+                if value["report"] is not None:
+                    pop.store.put(f"report/{cid}", value["report"])
         return super().rows(pop)
 
 

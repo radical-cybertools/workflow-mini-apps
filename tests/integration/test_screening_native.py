@@ -14,6 +14,40 @@ from screening.benchmark import Benchmark
 from screening.sim import run_simulation
 
 
+def test_native_rows_import_records_and_reports_from_a_distinct_store(monkeypatch):
+    shared = open_store("memory:native-shared-regression")
+    campaign = open_store("memory:native-campaign-regression")
+    original_open = native.open_store
+    monkeypatch.setattr(
+        native,
+        "open_store",
+        lambda spec: shared if spec == "radex:shared-test" else original_open(spec),
+    )
+    definition = native.NativeScreening(Benchmark(agents=1))
+    definition.directory = {"native_store_spec": "radex:shared-test"}
+    pop = SimpleNamespace(
+        agent_ids=["mat-000000"],
+        state={},
+        store=campaign,
+        store_spec="memory:native-campaign-regression",
+        index=0,
+    )
+    tool_agent = definition.build(pop)
+    rec = native.Record("mat-000000")
+    rec.sims = [(900.0, 0.1, "res/test")]
+    rec.report = {"material": rec.cid, "temperature": 900.0, "doping": 0.1, "score": 1.0}
+    shared.put("native/record/mat-000000", native.record_value(rec))
+    assert campaign.get("report/mat-000000", None) is None
+    assert tool_agent.nudge("mat-000000") is None
+    rows = definition.rows(pop)
+    assert rows[0]["finished"] and rows[0]["simulations"] == 1
+    assert campaign.get("report/mat-000000") == rec.report
+    assert definition.directory["config"]["store_spec"] == "radex:shared-test"
+    definition.directory = {"native_store_spec": "memory:unsafe"}
+    with pytest.raises(ValueError, match="shared store"):
+        definition.build(pop)
+
+
 @pytest.mark.asyncio
 async def test_native_lookup_simulate_analyze_report_preserves_records():
     bench = Benchmark(agents=1, sim_median_s=0.001, sim_burn=False, report_receipt=True)

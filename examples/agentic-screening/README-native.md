@@ -10,7 +10,11 @@ callback, analyze, report and receipt logic. A small context-local identity shim
 agent.py lets those closures resolve a native agent's ID without changing
 Flowgentic's private context. Simulation requests go to a node-local Dragon queue
 served by a shared process pool. Results update the original Record fields, which
-are persisted in the campaign store and restored for the original rows/verification.
+are persisted in a shared Dragon-backed native store and imported into the campaign's
+rows/verification. The normal remote campaign uses a process-local memory store:
+it must NOT be handed to native worker processes. The launcher publishes an explicit
+shared native_store_spec; memory descriptors are rejected. Final report records are
+copied back into the campaign's store before its original verification runs.
 Blocking store operations in the reused inline tools run off the agent event loop.
 Resources attach lazily once per agent execution process.
 
