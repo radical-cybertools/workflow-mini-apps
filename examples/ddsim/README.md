@@ -70,8 +70,7 @@ To launch it using Dragon with a single node
 
 Remove the `-s` to run the workflow with more than one node. Dragon pins training and
 prediction to `dragon.gpu_id` and the simulations to the node's other GPUs; on a node
-without GPUs, set `gpus_per_node: 0` under `dragon` in `config.yaml`, or the run waits
-for a GPU that does not exist.
+without GPUs, set `gpus_per_node: 0` under `dragon` in `config.yaml` to pin nothing.
 `--backend` defaults to `$DDSIM_BACKEND`, else `concurrent`. Training and prediction
 each sleep 20 s, so even a small run takes a few minutes.
 
@@ -80,6 +79,20 @@ finds (unknown keys, values out of range, an unsafe `outputs.dir`). A failed sim
 is re-run up to `max_retries` times, then counts as failed. A failed training, selection
 or prediction task is re-run up to `max_retries` times too; if it still fails, the run
 stops with an error.
+
+### Running on an HPC cluster
+- Run on a compute node (`srun`, `salloc` or a batch job), not on a login node: login
+  nodes limit processes and threads, and the tasks fail as they start.
+- With Dragon, limit each task to one BLAS thread before you launch:
+  `$ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`.
+  Otherwise every task starts one thread per core of the node, and with many tasks
+  running at once the job runs out of threads: the run slows to a crawl or stalls.
+- Dragon does not show the script's log lines, only `DONE in ...` at the end. To check
+  a run, count the task files and the tasks that failed in the newest session:
+  `$ S=$(ls -td asyncflow.session.*/ | head -1); ls $S | wc -l; grep -l Traceback $S/*.stderr | wc -l`
+- After an interrupted Dragon run, start a new job (`exit`, then `srun` again) before
+  the next run: Dragon processes left on the node can break it. `dragon-cleanup`
+  connects to the nodes over ssh, which a cluster may not allow.
 
 ### Coming from DeepDriveSim
 `config.yaml` keeps DeepDriveSim's key names, grouped in sections:
