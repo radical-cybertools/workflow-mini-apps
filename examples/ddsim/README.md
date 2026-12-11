@@ -47,30 +47,45 @@ Now install the wfMiniAPI, with Dragon for runs on a node
 
 ### Files it writes
 Each campaign writes under `outputs.dir` (`./ddsim_output` by default), in a directory
-named after it (`min1`, `min2`, ...): the simulations' checkpoints and outputs in
-`sim_output/phase<N>/`, the training and prediction outputs in `model_output/`, and the
-prediction scores in `predictions.yaml`. A directory left by an earlier run is deleted
-when its campaign starts. Every file is about 3.5 MB: two per simulation, and one per
-training, prediction and selection run. With the default `config.yaml` (4 campaigns, up
-to 30 simulations each) that is up to about 1.5 GB in all.
+named after it (`min1`, `min2`, ...): the simulations' early checkpoints in
+`sim_output/phase<N>/ckpt/` and their outputs in `sim_output/phase<N>/`, the training,
+prediction and selection outputs in `model_output/train/`, `model_output/predict/` and
+`model_output/select/`, and the prediction scores in `predictions.yaml`. A directory left
+by an earlier run is deleted when its campaign starts. Every file is about 3.5 MB: two per
+simulation, and one per training, prediction and selection run. With the default
+`config.yaml` (4 campaigns, up to 30 simulations each) that is up to about 1.5 GB in all.
 
-At the end of the run, also when it fails, the script deletes `outputs.dir`. To keep it,
-set `keep: true` under `outputs` in `config.yaml`.
+At the end of the run, also when it fails, the script deletes the campaign directories,
+then `outputs.dir` if nothing else is in it. To keep them, set `keep: true` under `outputs`
+in `config.yaml`. `outputs.dir` must be a directory of its own: the script refuses one
+that is, or contains, the current directory, your home directory or the example.
 
 ### Running the workflow
-Navigate to the example and launch the workflow mini-app using Dragon
+Navigate to the example and run it on the Concurrent backend (a laptop or one node,
+no Dragon needed):
 - `$ cd workflow-mini-apps/examples/ddsim`
-- `$ dragon -s miniapp_ddsim.py`
+- `$ python miniapp_ddsim.py`
 
-This will launch the workflow using Dragon with a single node.
+To launch it with Dragon on a single node:
+- `$ dragon -s miniapp_ddsim.py --backend dragon`
+
 Remove the `-s` to run the workflow with more than one node.
 
-To run it on a laptop, without Dragon, use the Concurrent backend:
-- `$ python miniapp_ddsim.py --backend concurrent`
-
-`--backend` defaults to `$DDSIM_BACKEND`, else `dragon`; `--config` picks another config
-file. Training and prediction each sleep 20 s (`--preprocess_time` of their task
+`--backend` defaults to `$DDSIM_BACKEND`, else `concurrent`; `--config` picks another
+config file. Training and prediction each sleep 20 s (`--preprocess_time` of their task
 scripts), so even a small run takes a few minutes.
+
+### What it checks, and how it fails
+Before anything starts, the script checks the config and stops with every problem it
+finds: unknown keys (a typo, or a DeepDriveSim key in the wrong section), values out of
+range (`max_total_sims` below `total_num_sim`, `prediction_threshold` outside 0–1,
+`gpu_id` not below `gpus_per_node`, ...) and an unsafe `outputs.dir`.
+
+A simulation that fails is re-run up to `max_retries` times, then counts as failed; the
+campaign still ends normally. A training, selection or prediction task that fails is
+re-run up to `max_retries` times too; if it still fails, the run stops with
+`SteeringTaskError`, cancels every campaign's simulations and exits with an error. If
+every simulation of a campaign fails, it ends without training.
 
 ### Coming from DeepDriveSim
 `config.yaml` keeps DeepDriveSim's key names, grouped in sections:
@@ -89,10 +104,26 @@ scripts), so even a small run takes a few minutes.
 | `src_dir` | none: the task scripts are in `tasks/` |
 | `DDSIM_BACKEND` | `--backend` (its default still reads `DDSIM_BACKEND`) |
 
-The campaign logic is the same as DeepDriveSim's `DDSimManager` with `MiniAppsWorkflow`,
-in one class, `Replica`; the equivalence harness checks that the tasks it runs, their
-commands and their kernel calls are those of DeepDriveSim at `9ff5c82` on the harness's
-tiny config. Left out: DeepDriveSim's `@flow.block` around each campaign (the tasks are
+The campaign logic is DeepDriveSim's `DDSimManager` with `MiniAppsWorkflow`, in one
+class, `Replica`, with these fixes:
+
+- **Selection** read and overwrote `sim_output/phase<N>/data_0_<iteration>.h5`, the output
+  of simulation `<iteration>`: it clobbered that file, which prediction then scored, and it
+  crashed the run when that simulation had been killed by prediction and never wrote it.
+  It now reads the model training wrote and writes to `model_output/select/`.
+- **Prediction** opened `sim_output/phase<N>/data_0_<iteration>.h5` the same way; it now
+  opens the model training wrote.
+- **Training** reads the early checkpoint of simulation `<iteration>` only when that
+  simulation has completed, else of the latest that has (`--sim_index`).
+- A simulation cancelled for resources is re-queued at once, so a campaign is never seen
+  as idle while a re-run is pending; simulations cancelled at shutdown are not re-queued.
+- `free_resources_for_train` cancels nothing on Dragon, as its config comment said.
+- Training, selection and prediction are re-run on failure (see above); the task scripts
+  take `--device auto|cpu|gpu`, and `prediction.num_mult_outlier` is in the config.
+
+On the harness's tiny config it runs the same tasks and kernel calls as DeepDriveSim at
+`9ff5c82`; the commands differ by the new arguments, and selection and prediction read
+and write the files above. Left out: DeepDriveSim's `@flow.block` around each campaign (the tasks are
 in the `ddsim` workflow scope instead), its stage-timer telemetry event
 (`ddsim.MiniAppsStageTimer`; the task spans give the same durations) and its logger
 (the example logs through AsyncFlow's).

@@ -8,6 +8,17 @@ import time
 import wfMiniAPI.kernel as wf
 
 
+def pick_device():
+    """gpu when CuPy is installed and sees a GPU, else cpu."""
+    try:
+        import cupy
+
+        cupy.cuda.runtime.getDevice()  # raises if no GPU / driver mismatch
+        return "gpu"
+    except Exception:
+        return "cpu"
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="DDSim mini-app: training")
     parser.add_argument(
@@ -15,10 +26,13 @@ def parse_args():
         type=int,
         default=300,
         metavar="N",
-        help="number of epochs to train (default: 30)",
+        help="number of epochs to train (default: 300)",
     )
     parser.add_argument(
-        "--device", default="gpu", help="Wheter this is running on cpu or gpu"
+        "--device",
+        choices=["auto", "cpu", "gpu"],
+        default="auto",
+        help="cpu, gpu, or auto: gpu when CuPy finds one (default: auto)",
     )
     parser.add_argument(
         "--phase",
@@ -76,6 +90,12 @@ def parse_args():
         required=True,
         help="use to distinguish different training task. Should be from 0~n-1",
     )
+    parser.add_argument(
+        "--sim_index",
+        type=int,
+        default=None,
+        help="the simulation whose early checkpoint to read (default: instance_index)",
+    )
 
     args = parser.parse_args()
 
@@ -98,21 +118,13 @@ def main():
     print("root_path for data = ", root_path)
     print("model_path for output = ", model_path)
 
-    device = args.device
+    device = args.device if args.device != "auto" else pick_device()
 
-    try:
-        import cupy
-
-        cupy.cuda.runtime.getDevice()
-        device = "gpu"
-    except Exception:
-        device = "cpu"
-
-    # Train on the sims' early checkpoints (phase<N>/ckpt/): training starts
-    # once train_every_n_sims sims have finished, but sim <iteration> may still
-    # be running, and a sim writes its final output to phase<N>/ only when it
-    # ends.
-    wf.readNonMPI(args.read_size, root_path + "ckpt/", args.instance_index)
+    # Train on a sim's early checkpoint (phase<N>/ckpt/): the manager passes a
+    # sim that has completed (--sim_index), so the checkpoint exists; a sim writes
+    # its final output to phase<N>/ only when it ends.
+    sim_index = args.instance_index if args.sim_index is None else args.sim_index
+    wf.readNonMPI(args.read_size, root_path + "ckpt/", sim_index)
     wf.sleep(args.preprocess_time)
     wf.generateRandomNumber(device, args.num_sample * args.dense_dim_in)
     wf.generateRandomNumber(device, args.dense_dim_in * args.dense_dim_out)

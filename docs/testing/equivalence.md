@@ -90,5 +90,8 @@ run that tree's workflow on the equivalent flat config (the same values as
 `WFMINI_EQUIV_DDSIM` set to the tree, and compare its `commands`, `script_traces` and
 `manager_kernels` with the ddsim golden, after replacing
 `<DDSIM>/workflows/miniapps_workflow/` with `<TREE>/examples/ddsim/tasks/`. At
-DeepDriveSim `9ff5c82` all three are identical; `call_names` differ only by
-DeepDriveSim's `@flow.block` around each campaign.
+DeepDriveSim `9ff5c82` the tasks and kernel calls are the same. The commands differ by the
+example's new arguments, and the paths of the selection and prediction reads and writes
+differ by its fixes (`examples/ddsim/README.md`). The example also passes absolute paths
+to its tasks. `call_names` differ only by DeepDriveSim's `@flow.block` around each
+campaign.

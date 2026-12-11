@@ -38,17 +38,17 @@
     "    finally:",
     "        # delete what the campaigns wrote, unless the config keeps it",
     "        if not cfg.get(\"outputs\", {}).get(\"keep\"):",
-    "            shutil.rmtree(cfg.get(\"outputs\", {}).get(\"dir\", \"ddsim_output\"), ignore_errors=True)",
+    "            remove_outputs(cfg)",
     "",
     "async def miniapp_workflow(cfg, flow, logger):",
     "    asyncio.run(run_miniapp(cfg))"
    ],
    "segments": {
-    "core": "29655a4c74df485dfc4af84c39ecf4516547f3f7491cb7d4f9097eda3bdddb33",
-    "helpers": "526b4a7de681b4250b514449203196a45e757c5aba1331bd4fa28063bfc5df5c",
-    "main_head": "985634bf76b3fd0b13c1dd833b7ffdba2596ccfa401524a121083e86c5502de8",
+    "core": "8ad51aec0f469ff7d63564df7369290fc02cbb94c6ef0db7367a1e19d24e8fe2",
+    "helpers": "5635a5cdb03792acb8431ca73b84573b895b98fca064058ef7d9643c765e5008",
+    "main_head": "e5dbd4094496166474110b7bd671e6c5d86723c5dc1599f11033c69365b3c735",
     "main_tail": "f552e3c408b2048b426835e826da23086049ff0acb9812a10eab8dd8f61028e7",
-    "prologue": "2a22799cfc60f94e244fadb4a97879a1cc3b0073f228823e021b77ff5bcaef87"
+    "prologue": "5d22e787a0f0540d3459d00339c040794eef17cf24fd9ec9038858c26b5b0aba"
    }
   },
   "dragon_mpi": {
@@ -270,11 +270,11 @@
    "workflows/miniapps_workflow/training.py": "a21b307a2ecaff97514077fe0a3ceac76cf155570a800e460cab1df680cb0f80"
   },
   "ddsim_example": {
-   "examples/ddsim/config.yaml": "cfe047f6f661c20d4fdac5a61c4a75c5c2940543e4db41fae4f34709dcb62ad5",
-   "examples/ddsim/tasks/agent.py": "30a49443896a21a2927b1d0a6622f5454104ef2441be505d70ec1265e9d71ffb",
-   "examples/ddsim/tasks/selection.py": "1ae815fac0435546defe28389784ebf4f6e128908147b021f26941a5f9bd8828",
+   "examples/ddsim/config.yaml": "364f7a5b6c66fbfd8852a1918ecb8c34a60e2386e023caf7d1b0563080b576b2",
+   "examples/ddsim/tasks/agent.py": "ce2037f389a8783169251032864dd181353c62e8e8813804d0aeb7a1c8dbef9c",
+   "examples/ddsim/tasks/selection.py": "6aff7691e002fbc7b101c77bc1d280611b7a32918b9990d5346e1fb72fabd55a",
    "examples/ddsim/tasks/simulation.py": "731159a6f375bbb4a7778a5d07df549575dda2cfba5bea23f9dbe4375301e3b5",
-   "examples/ddsim/tasks/training.py": "de24fc6e55aa134ac016d42f09400c2102195182e604e2546e4d28ecca48e6ef"
+   "examples/ddsim/tasks/training.py": "a40eb16a4380e56aa347ee44e7d530b87c6a40e2a4a8c9640a501ffea52db104"
   },
   "tutorial": {
    "examples/Tutorial/tasks/active_learn.py": "6e8f14e37321e40f1955c2a5167f5998d9dd6a0961a3aeb6a3221024c2aa0f74",

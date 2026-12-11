@@ -9,16 +9,19 @@ campaign:
   total_num_sim:            10  # simulations queued at the start of each campaign
   max_total_sims:           30  # hard cap on simulations, including the ones selection seeds
   sims_per_selection:       2   # new simulations queued after each training round
-  max_sim_batch:            4   # simulations running at once
+  max_sim_batch:            4   # simulations running at once; until the first one ends, the
+                                # training_cores slots run simulations too (as in DeepDriveSim)
   training_cores:           1   # slots kept for training; free_resources_for_train cancels this many sims
-  free_resources_for_train: true  # cancel (and re-queue) running sims when training starts
-                                  # (Concurrent backend; no effect on Dragon placement)
+  free_resources_for_train: true  # cancel (and re-queue) running sims when training first starts
+                                  # (Concurrent backend only; ignored on Dragon)
   train_every_n_sims:       4   # new completed simulations since the last training run before retraining
   miniapps_data_ready:      4   # completed simulations before the campaign signals it is ready;
                                 # does not start training (see train_every_n_sims)
   prediction_threshold:     0.5 # running simulations scored below this are cancelled
-  max_retries:              2   # re-runs of a failed simulation before it counts as failed
-  sleep_time:               20  # seconds between checks for training data
+  max_retries:              2   # re-runs of a failed task: a simulation then counts as failed;
+                                # a training, selection or prediction task stops the run
+  sleep_time:               5   # seconds between checks for training data; keep it well below
+                                # a simulation's run time, or training only sees finished sims
 
 simulation:
   phase:    0
@@ -28,7 +31,8 @@ training:
   num_epochs: 100
 
 prediction:
-  num_mult: 1
+  num_mult:         1
+  num_mult_outlier: 1           # matrix multiplications per epoch on the outlier batch
 
 # Dragon only: GPU placement of the tasks on a node
 dragon:
@@ -43,7 +47,8 @@ train_executable: ""
 predict_executable: ""
 selection_executable: ""
 
-# what the run writes: one directory per campaign under outputs.dir
+# what the run writes: one directory per campaign (min1, min2, ...) under outputs.dir.
+# outputs.dir must be a directory of its own: not the current or home directory.
 outputs:
   dir: ddsim_output
-  keep: false                   # true keeps outputs.dir after the run; false deletes it
+  keep: false                   # false deletes the campaign directories after the run

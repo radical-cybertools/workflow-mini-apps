@@ -19,6 +19,108 @@ class Timer:
 def load_cfg(path):
     with open(path, "r") as f: return yaml.safe_load(f)
 
+# the keys config.yaml may hold, per section; anything else is a typo or a DeepDriveSim
+# key that has moved (README.md has the mapping)
+CONFIG_KEYS = {
+    "campaign": {
+        "num_replicas", "total_num_sim", "max_total_sims", "sims_per_selection",
+        "max_sim_batch", "training_cores", "free_resources_for_train",
+        "train_every_n_sims", "miniapps_data_ready", "prediction_threshold",
+        "max_retries", "sleep_time",
+    },
+    "simulation": {"phase", "num_step"},
+    "training": {"num_epochs"},
+    "prediction": {"num_mult", "num_mult_outlier"},
+    "dragon": {"gpus_per_node", "gpu_id"},
+    "outputs": {"dir", "keep"},
+}
+TOP_KEYS = {
+    "debug", "engine", "executable", "sim_executable", "train_executable",
+    "predict_executable", "selection_executable", *CONFIG_KEYS,
+}
+
+def validate_cfg(cfg):
+    """Raise ValueError listing every problem in ``cfg``, before anything runs."""
+    if not isinstance(cfg, dict):
+        raise ValueError("config: expected a mapping of sections")
+    problems = [f"unknown key {k!r}" for k in sorted(set(cfg) - TOP_KEYS)]
+    if not isinstance(cfg.get("campaign"), dict):
+        problems.append("missing section 'campaign'")
+    for section, keys in CONFIG_KEYS.items():
+        value = cfg.get(section) or {}
+        if not isinstance(value, dict):
+            problems.append(f"{section}: expected a mapping")
+            continue
+        problems += [f"unknown key {section}.{k}" for k in sorted(set(value) - keys)]
+
+    def number(section, key, default, kind=int, low=None, high=None):
+        value = (cfg.get(section) or {}).get(key, default)
+        try:
+            value = kind(value)
+        except (TypeError, ValueError):
+            problems.append(f"{section}.{key}: {value!r} is not a number")
+            return None
+        if (low is not None and value < low) or (high is not None and value > high):
+            span = f">= {low}" if high is None else f"between {low} and {high}"
+            problems.append(f"{section}.{key}: {value} must be {span}")
+        return value
+
+    if isinstance(cfg.get("campaign"), dict):
+        number("campaign", "num_replicas", 4, low=1)
+        total = number("campaign", "total_num_sim", 25, low=1)
+        cap = number("campaign", "max_total_sims", (total or 0) * 3, low=1)
+        if total and cap and cap < total:
+            problems.append(f"campaign.max_total_sims ({cap}) < total_num_sim ({total})")
+        number("campaign", "sims_per_selection", 2, low=0)
+        number("campaign", "max_sim_batch", 4, low=1)
+        number("campaign", "training_cores", 1, low=0)
+        number("campaign", "train_every_n_sims", 3, low=1)
+        number("campaign", "miniapps_data_ready", 3, low=0)
+        number("campaign", "prediction_threshold", 0.5, float, 0.0, 1.0)
+        number("campaign", "max_retries", 2, low=0)
+        number("campaign", "sleep_time", 20, float, low=0.0)
+    number("simulation", "num_step", 1000, low=1)
+    number("simulation", "phase", 0, low=0)
+    number("training", "num_epochs", 1000, low=1)
+    number("prediction", "num_mult", 1, low=1)
+    number("prediction", "num_mult_outlier", 1, low=0)
+    gpus = number("dragon", "gpus_per_node", 4, low=1)
+    gpu_id = number("dragon", "gpu_id", 0, low=0)
+    if gpus is not None and gpu_id is not None and gpu_id >= gpus:
+        problems.append(f"dragon.gpu_id ({gpu_id}) must be < dragon.gpus_per_node ({gpus})")
+    if cfg.get("engine", "concurrent") not in ("dragon", "concurrent"):
+        problems.append(f"engine {cfg.get('engine')!r}: expected 'dragon' or 'concurrent'")
+    try:
+        output_dir(cfg)
+    except ValueError as exc:
+        problems.append(str(exc))
+    if problems:
+        raise ValueError("invalid config:\n  " + "\n  ".join(problems))
+
+def output_dir(cfg):
+    """outputs.dir, refused when deleting it could take the user's files with it."""
+    raw = (cfg.get("outputs") or {}).get("dir") or "ddsim_output"
+    path = Path(os.path.expandvars(str(raw))).expanduser().resolve()
+    for keep in (Path.cwd(), Path.home(), Path(__file__).resolve().parent):
+        if keep == path or keep.is_relative_to(path):
+            raise ValueError(
+                f"outputs.dir {raw!r} is or contains {keep}: use a dedicated directory"
+            )
+    return path
+
+def remove_outputs(cfg):
+    """Delete the campaign directories this run wrote, then outputs.dir if it is empty."""
+    root = output_dir(cfg)
+    for i in range(int(cfg["campaign"].get("num_replicas", 4))):
+        shutil.rmtree(root / f"min{i + 1}", ignore_errors=True)
+    try:
+        root.rmdir()  # only when nothing else is in it
+    except OSError:
+        pass
+
+class SteeringTaskError(RuntimeError):
+    """A training, selection or prediction task failed on every attempt."""
+
 class Replica:
     """One AI-steered campaign: DeepDriveSim's DDSimManager with its MiniApps workflow.
 
@@ -37,6 +139,12 @@ class Replica:
     cancelled for resources        -> re-queued
     cancelled by prediction        -> counted as completed once the cancel is confirmed
     failed ``max_retries`` times   -> failed_sims
+
+    Training, selection and prediction are re-run up to ``max_retries`` times too; if
+    one still fails, the campaign stops with ``SteeringTaskError``.  Training reads the
+    early checkpoint of a simulation that has finished; selection and prediction read
+    the model training wrote, and selection writes to its own directory, so neither
+    depends on a particular simulation having finished.
     """
 
     def __init__(self, cfg, flow, logger, name, home_dir, on_ready=None):
@@ -50,6 +158,7 @@ class Replica:
         self.registered_sims = OrderedDict()  # running: {sim_idx: task future}
         self.sim_task_queue = asyncio.Queue()  # pending sim inputs
         self.completed_sims: set = set()
+        self.finished_sims: set = set()  # completed by running to the end
         self.failed_sims: set = set()
         self.sim_predictions = {}
         self.sim_inputs = {}
@@ -84,6 +193,7 @@ class Replica:
         self.num_step = int(cfg.get("simulation", {}).get("num_step", 1000))
         self.num_epochs = int(cfg.get("training", {}).get("num_epochs", 1000))
         self.num_mult = int(cfg.get("prediction", {}).get("num_mult", 1))
+        self.num_mult_outlier = int(cfg.get("prediction", {}).get("num_mult_outlier", 1))
 
         self.engine = cfg.get("engine", "concurrent")
         self.gpus_per_node = int(cfg.get("dragon", {}).get("gpus_per_node", 4))
@@ -94,6 +204,7 @@ class Replica:
         self.sim_output_dir = self._ensure_dir(self.home_dir / "sim_output")
         self.model_dir = self._ensure_dir(self.home_dir / "model_output" / "train")
         self.prediction_dir = self._ensure_dir(self.home_dir / "model_output" / "predict")
+        self.selection_dir = self._ensure_dir(self.home_dir / "model_output" / "select")
         self.prediction_file = self.home_dir / "predictions.yaml"
 
         default_exe = os.path.expandvars(cfg.get("executable") or "") or sys.executable
@@ -130,6 +241,7 @@ class Replica:
             f"--data_root_dir {self.sim_output_dir} "
             f"--model_dir {self.model_dir} "
             f"--instance_index {self.iteration} "
+            f"--sim_index {self.data_sim()} "
             f"--phase {self.phase} "
             f"--num_epochs {self.num_epochs}"
         )
@@ -139,11 +251,12 @@ class Replica:
         args = (
             f"--data_root_dir {self.sim_output_dir} "
             f"--model_dir {self.prediction_dir} "
+            f"--train_dir {self.model_dir} "
             f"--instance_index {self.iteration} "
             f"--iteration {self.iteration} "
             f"--phase {self.phase} "
             f"--num_epochs {self.num_epochs} "
-            f"--num_mult_outlier 1 "
+            f"--num_mult_outlier {self.num_mult_outlier} "
             f"--num_mult {self.num_mult} "
             f"--output_file {self.prediction_file}"
         )
@@ -152,10 +265,24 @@ class Replica:
     def _selection_cmd(self):
         args = (
             f"--data_root_dir {self.sim_output_dir} "
+            f"--model_dir {self.model_dir} "
+            f"--output_dir {self.selection_dir} "
             f"--instance_index {self.iteration} "
             f"--phase {self.phase}"
         )
         return f"{self.selection_executable} {TASKS}/selection.py {args}"
+
+    def data_sim(self):
+        """The sim whose early checkpoint training reads: sim ``iteration`` when it has
+        finished (DeepDriveSim's choice), else the latest that has.  A sim killed by
+        prediction counts only when no sim ran to the end; its checkpoint was written
+        before it was scored.  None when no sim has completed."""
+        for done in (self.finished_sims, self.completed_sims):
+            if self.iteration in done:
+                return self.iteration
+            if done:
+                return max(done)
+        return None
 
     # --------------------------------------------------------------------- tasks
     def task_descriptions(self):
@@ -211,7 +338,11 @@ class Replica:
 
     # ------------------------------------------------------------ sim lifecycle
     def _on_sim_done(self, task, sim_idx):
-        """Done-callback of every simulation task: free its slot, then sort it out."""
+        """Done-callback of every simulation task: free its slot, then sort it out.
+
+        Re-queuing is synchronous, so a sim is never in neither registered_sims nor the
+        queue: check_train_status cannot see an idle campaign while a re-run is pending.
+        """
         self.registered_sims.pop(sim_idx, None)
         self.sim_batch_size += 1
         if self.max_sim_batch > 0:
@@ -222,16 +353,19 @@ class Replica:
                 # confirmed prediction kill: count it now that the task is gone
                 self._perm_cancelled.discard(sim_idx)
                 self.completed_sims.add(sim_idx)
-            else:
+            elif not self.shutting_down.is_set():  # at shutdown every sim is cancelled
                 self.logger.info(f"{self.name}: sim {sim_idx} cancelled for resources, re-queuing")
-                asyncio.ensure_future(self.add_sims_to_queue([sim_idx]))
+                self._requeue(sim_idx)
             return
         # finished (or failed), possibly before a prediction cancel took effect
         self._perm_cancelled.discard(sim_idx)
         exc = task.exception()
         if exc is None:
             self.completed_sims.add(sim_idx)
+            self.finished_sims.add(sim_idx)
             self.logger.debug(f"{self.name}: sim {sim_idx} completed")
+            return
+        if self.shutting_down.is_set():
             return
         retries = self._retry_counts.get(sim_idx, 0)
         if retries < self.max_retries:
@@ -240,7 +374,7 @@ class Replica:
                 f"{self.name}: sim {sim_idx} failed (attempt {retries + 1}"
                 f"/{self.max_retries}, re-queuing): {exc}"
             )
-            asyncio.ensure_future(self.add_sims_to_queue([sim_idx]))
+            self._requeue(sim_idx)
         else:
             self._retry_counts.pop(sim_idx, None)
             self.failed_sims.add(sim_idx)
@@ -254,12 +388,15 @@ class Replica:
             await self.sim_task_queue.put({"sim_idx": sim_idx})
             self.sim_inputs[sim_idx] = sim_idx
 
+    def _requeue(self, sim_idx):
+        if sim_idx not in self.sim_inputs:
+            raise ValueError(f"Unable to add sim {sim_idx} to queue")
+        self.sim_task_queue.put_nowait({"sim_idx": sim_idx})  # the queue is unbounded
+        self.logger.info(f"{self.name}: re-added sim {sim_idx} to the queue")
+
     async def add_sims_to_queue(self, resubmitted_sims):
         for sim_idx in resubmitted_sims:
-            if sim_idx not in self.sim_inputs:
-                raise ValueError(f"Unable to add sim {sim_idx} to queue")
-            await self.sim_task_queue.put({"sim_idx": sim_idx})
-            self.logger.info(f"{self.name}: re-added sim {sim_idx} to the queue")
+            self._requeue(sim_idx)
 
     async def submit_sims(self):
         """Take inputs from the queue and start them while there are free slots."""
@@ -284,7 +421,14 @@ class Replica:
             await asyncio.sleep(0.1)
 
     async def free_resources_for_training(self):
-        """Cancel up to training_cores running sims (they are re-queued), once."""
+        """Cancel up to training_cores running sims (they are re-queued), once.
+
+        Concurrent backend only: Dragon places training on its own GPU (gpu_id), so a
+        cancelled simulation would only lose its work.
+        """
+        if self.engine != "concurrent":
+            self.free_resources_for_train = False
+            return
         cancelled = 0
         for sim_idx in list(self.registered_sims)[: self.training_cores]:
             task = self.registered_sims.get(sim_idx)
@@ -298,6 +442,24 @@ class Replica:
         self.free_resources_for_train = False
 
     # ------------------------------------------------------------------ steering
+    async def _steer(self, stage, task):
+        """Run a training, selection or prediction task, re-running it up to
+        max_retries times; raise SteeringTaskError if every attempt fails."""
+        for attempt in range(self.max_retries + 1):
+            try:
+                return await task()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if attempt == self.max_retries:
+                    raise SteeringTaskError(
+                        f"{self.name}: {stage} failed {attempt + 1} time(s): {exc}"
+                    ) from exc
+                self.logger.warning(
+                    f"{self.name}: {stage} failed (attempt {attempt + 1}"
+                    f"/{self.max_retries + 1}, re-running): {exc}"
+                )
+
     async def check_train_status(self):
         n_new = len(self.completed_sims) - self._sims_at_last_train
         if n_new >= self.train_every_n_sims:
@@ -323,8 +485,8 @@ class Replica:
             f"{self.name}: training iteration {self.iteration}, "
             f"{len(self.registered_sims)} simulation(s) running"
         )
-        await self.training()
-        await self.selection()
+        await self._steer("training", self.training)
+        await self._steer("selection", self.selection)
         if self.total_num_sim >= self.max_total_sims:
             self.logger.debug(f"{self.name}: max_total_sims ({self.max_total_sims}) reached")
             return
@@ -339,7 +501,7 @@ class Replica:
 
     async def evaluate_simulations(self):
         """Score the sims with the prediction task; it writes prediction_file."""
-        await self.prediction()
+        await self._steer("prediction", self.prediction)
         try:
             with open(self.prediction_file) as f:
                 self.sim_predictions = yaml.safe_load(f) or {}
@@ -392,12 +554,17 @@ class Replica:
         try:
             while self.run_workflow:
                 await self.monitor_training_data()
-                # sims are running now: free slots for training (DeepDriveSim #30)
-                if self.free_resources_for_train:
-                    await self.free_resources_for_training()
-                await self.train_model()
-                await self.evaluate_simulations()
-                await self.cancel_sims()
+                if self.data_sim() is None:
+                    # every sim so far failed: nothing to train on (and nothing left
+                    # running), so finalize_results ends the campaign
+                    self.logger.warning(f"{self.name}: no completed simulation to train on")
+                else:
+                    # sims are running now: free slots for training (DeepDriveSim #30)
+                    if self.free_resources_for_train:
+                        await self.free_resources_for_training()
+                    await self.train_model()
+                    await self.evaluate_simulations()
+                    await self.cancel_sims()
                 await self.finalize_results()
                 await asyncio.sleep(1)
         finally:
@@ -418,6 +585,7 @@ class Replica:
         }
 
 async def run_miniapp(cfg):
+    validate_cfg(cfg)  # before anything starts or is deleted
     logger = logging.getLogger(__name__)
     init_default_logger(logging.DEBUG if cfg.get("debug") else logging.INFO)
 
@@ -447,20 +615,33 @@ async def run_miniapp(cfg):
     finally:
         # delete what the campaigns wrote, unless the config keeps it
         if not cfg.get("outputs", {}).get("keep"):
-            shutil.rmtree(cfg.get("outputs", {}).get("dir", "ddsim_output"), ignore_errors=True)
+            remove_outputs(cfg)
 
 async def miniapp_workflow(cfg, flow, logger):
-    home = Path(cfg.get("outputs", {}).get("dir", "ddsim_output"))
+    home = output_dir(cfg)
     replicas = [
         Replica(cfg, flow, logger, name=f"min{i + 1}", home_dir=home)
         for i in range(int(cfg["campaign"].get("num_replicas", 4)))
     ]
-    results = await asyncio.gather(*(r.run() for r in replicas))
-    for replica, result in zip(replicas, results):
+    runs = [asyncio.create_task(r.run()) for r in replicas]
+    try:
+        # a campaign that fails stops the others: they share the engine
+        done, _ = await asyncio.wait(runs, return_when=asyncio.FIRST_EXCEPTION)
+    finally:
+        for run in runs:
+            run.cancel()
+        await asyncio.gather(*runs, return_exceptions=True)
+    for run in done:
+        if not run.cancelled() and run.exception() is not None:
+            raise run.exception()
+    for replica, run in zip(replicas, runs):
+        result = run.result()
         logger.info(
             f"{replica.name}: {result['completed']} sims completed, "
             f"{result['failed']} failed, {result['trainings']} training round(s)"
         )
+        if result["failed"]:
+            logger.warning(f"{replica.name}: {result['failed']} sim(s) failed on every attempt")
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="DDSim (AI-steered ensemble) Mini-App")
@@ -471,6 +652,10 @@ if __name__ == "__main__":
     args = ap.parse_args()
     cfg = load_cfg(args.config)
     cfg["engine"] = args.backend
+    try:
+        validate_cfg(cfg)
+    except ValueError as exc:
+        sys.exit(f"{args.config}: {exc}")
     t = Timer().start()
     asyncio.run(run_miniapp(cfg))
     print(f"DONE in {t.stop():.3f}s")

@@ -161,13 +161,16 @@ flowchart TD
 ```
 
 ```shell
-cd examples/ddsim && dragon -s miniapp_ddsim.py
-python miniapp_ddsim.py --backend concurrent     # on a laptop, without Dragon
+cd examples/ddsim && python miniapp_ddsim.py     # Concurrent backend, no Dragon needed
+dragon -s miniapp_ddsim.py --backend dragon
 ```
 
 When a simulation still runs as training starts, whether it is cancelled, and how many
 times training runs, depend on timing, so the number of tasks varies from run to run.
-Its README maps DeepDriveSim's config keys to this example's `config.yaml`.
+The script checks its config before it starts, re-runs failed tasks up to `max_retries`
+times, and stops the run if training, selection or prediction keeps failing. Its README
+maps DeepDriveSim's config keys to this example's `config.yaml` and lists what it fixes
+in DeepDriveSim's workflow.
 
 ## dragon-mpi: MPI tasks
 

@@ -32,84 +32,84 @@
  "commands": [
   [
    {
-    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/agent.py --data_root_dir ddsim_output/min1/sim_output --model_dir ddsim_output/min1/model_output/predict --instance_index 1 --iteration 1 --phase 0 --num_epochs 2 --num_mult_outlier 1 --num_mult 1 --output_file ddsim_output/min1/predictions.yaml",
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/agent.py --data_root_dir <RUN>/ddsim_output/min1/sim_output --model_dir <RUN>/ddsim_output/min1/model_output/predict --train_dir <RUN>/ddsim_output/min1/model_output/train --instance_index 1 --iteration 1 --phase 0 --num_epochs 2 --num_mult_outlier 1 --num_mult 1 --output_file <RUN>/ddsim_output/min1/predictions.yaml",
     "name": "prediction"
    },
    1
   ],
   [
    {
-    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/agent.py --data_root_dir ddsim_output/min2/sim_output --model_dir ddsim_output/min2/model_output/predict --instance_index 1 --iteration 1 --phase 0 --num_epochs 2 --num_mult_outlier 1 --num_mult 1 --output_file ddsim_output/min2/predictions.yaml",
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/agent.py --data_root_dir <RUN>/ddsim_output/min2/sim_output --model_dir <RUN>/ddsim_output/min2/model_output/predict --train_dir <RUN>/ddsim_output/min2/model_output/train --instance_index 1 --iteration 1 --phase 0 --num_epochs 2 --num_mult_outlier 1 --num_mult 1 --output_file <RUN>/ddsim_output/min2/predictions.yaml",
     "name": "prediction"
    },
    1
   ],
   [
    {
-    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/selection.py --data_root_dir ddsim_output/min1/sim_output --instance_index 1 --phase 0",
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/selection.py --data_root_dir <RUN>/ddsim_output/min1/sim_output --model_dir <RUN>/ddsim_output/min1/model_output/train --output_dir <RUN>/ddsim_output/min1/model_output/select --instance_index 1 --phase 0",
     "name": "selection"
    },
    1
   ],
   [
    {
-    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/selection.py --data_root_dir ddsim_output/min2/sim_output --instance_index 1 --phase 0",
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/selection.py --data_root_dir <RUN>/ddsim_output/min2/sim_output --model_dir <RUN>/ddsim_output/min2/model_output/train --output_dir <RUN>/ddsim_output/min2/model_output/select --instance_index 1 --phase 0",
     "name": "selection"
    },
    1
   ],
   [
    {
-    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir ddsim_output/min1/sim_output --instance_index 0 --phase 0 --num_step 2 ",
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir <RUN>/ddsim_output/min1/sim_output --instance_index 0 --phase 0 --num_step 2 ",
     "name": "simulation"
    },
    1
   ],
   [
    {
-    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir ddsim_output/min1/sim_output --instance_index 1 --phase 0 --num_step 2 ",
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir <RUN>/ddsim_output/min1/sim_output --instance_index 1 --phase 0 --num_step 2 ",
     "name": "simulation"
    },
    1
   ],
   [
    {
-    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir ddsim_output/min1/sim_output --instance_index 2 --phase 0 --num_step 2 ",
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir <RUN>/ddsim_output/min1/sim_output --instance_index 2 --phase 0 --num_step 2 ",
     "name": "simulation"
    },
    1
   ],
   [
    {
-    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir ddsim_output/min2/sim_output --instance_index 0 --phase 0 --num_step 2 ",
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir <RUN>/ddsim_output/min2/sim_output --instance_index 0 --phase 0 --num_step 2 ",
     "name": "simulation"
    },
    1
   ],
   [
    {
-    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir ddsim_output/min2/sim_output --instance_index 1 --phase 0 --num_step 2 ",
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir <RUN>/ddsim_output/min2/sim_output --instance_index 1 --phase 0 --num_step 2 ",
     "name": "simulation"
    },
    1
   ],
   [
    {
-    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir ddsim_output/min2/sim_output --instance_index 2 --phase 0 --num_step 2 ",
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/simulation.py --data_root_dir <RUN>/ddsim_output/min2/sim_output --instance_index 2 --phase 0 --num_step 2 ",
     "name": "simulation"
    },
    1
   ],
   [
    {
-    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/training.py --data_root_dir ddsim_output/min1/sim_output --model_dir ddsim_output/min1/model_output/train --instance_index 1 --phase 0 --num_epochs 2",
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/training.py --data_root_dir <RUN>/ddsim_output/min1/sim_output --model_dir <RUN>/ddsim_output/min1/model_output/train --instance_index 1 --sim_index 1 --phase 0 --num_epochs 2",
     "name": "training"
    },
    1
   ],
   [
    {
-    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/training.py --data_root_dir ddsim_output/min2/sim_output --model_dir ddsim_output/min2/model_output/train --instance_index 1 --phase 0 --num_epochs 2",
+    "command": "<PYTHON> <TREE>/examples/ddsim/tasks/training.py --data_root_dir <RUN>/ddsim_output/min2/sim_output --model_dir <RUN>/ddsim_output/min2/model_output/train --instance_index 1 --sim_index 1 --phase 0 --num_epochs 2",
     "name": "training"
    },
    1
@@ -120,6 +120,10 @@
  "files": [
   [
    "ddsim_output/min1/model_output/predict/phase0/data_0_1.h5",
+   3502048
+  ],
+  [
+   "ddsim_output/min1/model_output/select/phase0/data_0_1.h5",
    3502048
   ],
   [
@@ -156,6 +160,10 @@
   ],
   [
    "ddsim_output/min2/model_output/predict/phase0/data_0_1.h5",
+   3502048
+  ],
+  [
+   "ddsim_output/min2/model_output/select/phase0/data_0_1.h5",
    3502048
   ],
   [
@@ -198,7 +206,7 @@
    {
     "argv": [
      "--data_root_dir",
-     "ddsim_output/min1/sim_output",
+     "<RUN>/ddsim_output/min1/sim_output",
      "--instance_index",
      "0",
      "--phase",
@@ -281,7 +289,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min1/sim_output/phase0/ckpt/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/sim_output/phase0/ckpt/",
        "filename_suffix": 0,
        "num_bytes": 3500000
       },
@@ -346,7 +354,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/sim_output/phase0/",
        "filename_suffix": 0,
        "num_bytes": 3500000
       },
@@ -355,7 +363,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/sim_output/phase0/",
        "filename_suffix": 0,
        "num_bytes": 6000000
       },
@@ -371,7 +379,7 @@
    {
     "argv": [
      "--data_root_dir",
-     "ddsim_output/min1/sim_output",
+     "<RUN>/ddsim_output/min1/sim_output",
      "--instance_index",
      "1",
      "--phase",
@@ -454,7 +462,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min1/sim_output/phase0/ckpt/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/sim_output/phase0/ckpt/",
        "filename_suffix": 1,
        "num_bytes": 3500000
       },
@@ -519,7 +527,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/sim_output/phase0/",
        "filename_suffix": 1,
        "num_bytes": 3500000
       },
@@ -528,7 +536,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/sim_output/phase0/",
        "filename_suffix": 1,
        "num_bytes": 6000000
       },
@@ -544,41 +552,7 @@
    {
     "argv": [
      "--data_root_dir",
-     "ddsim_output/min1/sim_output",
-     "--instance_index",
-     "1",
-     "--phase",
-     "0"
-    ],
-    "kernels": [
-     {
-      "args": {
-       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
-       "filename_suffix": 1,
-       "num_bytes": 6000000
-      },
-      "name": "readNonMPI",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
-       "filename_suffix": 1,
-       "num_bytes": 3500000
-      },
-      "name": "writeNonMPI",
-      "outcome": "ok"
-     }
-    ],
-    "script": "selection.py"
-   },
-   1
-  ],
-  [
-   {
-    "argv": [
-     "--data_root_dir",
-     "ddsim_output/min1/sim_output",
+     "<RUN>/ddsim_output/min1/sim_output",
      "--instance_index",
      "2",
      "--phase",
@@ -661,7 +635,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min1/sim_output/phase0/ckpt/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/sim_output/phase0/ckpt/",
        "filename_suffix": 2,
        "num_bytes": 3500000
       },
@@ -726,7 +700,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/sim_output/phase0/",
        "filename_suffix": 2,
        "num_bytes": 3500000
       },
@@ -735,7 +709,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/sim_output/phase0/",
        "filename_suffix": 2,
        "num_bytes": 6000000
       },
@@ -751,9 +725,11 @@
    {
     "argv": [
      "--data_root_dir",
-     "ddsim_output/min1/sim_output",
+     "<RUN>/ddsim_output/min1/sim_output",
      "--model_dir",
-     "ddsim_output/min1/model_output/predict",
+     "<RUN>/ddsim_output/min1/model_output/predict",
+     "--train_dir",
+     "<RUN>/ddsim_output/min1/model_output/train",
      "--instance_index",
      "1",
      "--iteration",
@@ -767,7 +743,7 @@
      "--num_mult",
      "1",
      "--output_file",
-     "ddsim_output/min1/predictions.yaml"
+     "<RUN>/ddsim_output/min1/predictions.yaml"
     ],
     "kernels": [
      {
@@ -779,7 +755,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min1/sim_output/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/model_output/train/phase0/",
        "filename_suffix": 1,
        "num_bytes": 0
       },
@@ -897,7 +873,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min1/model_output/predict/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/model_output/predict/phase0/",
        "filename_suffix": 1,
        "num_bytes": 3500000
       },
@@ -913,10 +889,12 @@
    {
     "argv": [
      "--data_root_dir",
-     "ddsim_output/min1/sim_output",
+     "<RUN>/ddsim_output/min1/sim_output",
      "--model_dir",
-     "ddsim_output/min1/model_output/train",
+     "<RUN>/ddsim_output/min1/model_output/train",
      "--instance_index",
+     "1",
+     "--sim_index",
      "1",
      "--phase",
      "0",
@@ -926,7 +904,7 @@
     "kernels": [
      {
       "args": {
-       "data_root_dir": "ddsim_output/min1/sim_output/phase0/ckpt/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/sim_output/phase0/ckpt/",
        "filename_suffix": 1,
        "num_bytes": 0
       },
@@ -1578,7 +1556,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min1/model_output/train/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/model_output/train/phase0/",
        "filename_suffix": 1,
        "num_bytes": 3500000
       },
@@ -1594,353 +1572,11 @@
    {
     "argv": [
      "--data_root_dir",
-     "ddsim_output/min2/sim_output",
-     "--instance_index",
-     "0",
-     "--phase",
-     "0",
-     "--num_step",
-     "2"
-    ],
-    "kernels": [
-     {
-      "args": {
-       "device": "cpu",
-       "size": 5000
-      },
-      "name": "generateRandomNumber",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 5000
-      },
-      "name": "generateRandomNumber",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 5000
-      },
-      "name": "axpy",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 5000
-      },
-      "name": "axpy",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 25000000
-      },
-      "name": "generateRandomNumber",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "num_op": 1,
-       "op": "square",
-       "size": 25000000
-      },
-      "name": "inplaceCompute",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "axis": [
-        [
-         1
-        ],
-        [
-         0
-        ]
-       ],
-       "device": "cpu",
-       "size_a": [
-        5000,
-        5000
-       ],
-       "size_b": [
-        5000
-       ]
-      },
-      "name": "matMulGeneral",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "data_root_dir": "ddsim_output/min2/sim_output/phase0/ckpt/",
-       "filename_suffix": 0,
-       "num_bytes": 3500000
-      },
-      "name": "writeNonMPI",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 5000
-      },
-      "name": "axpy",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 5000
-      },
-      "name": "axpy",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 25000000
-      },
-      "name": "generateRandomNumber",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "num_op": 1,
-       "op": "square",
-       "size": 25000000
-      },
-      "name": "inplaceCompute",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "axis": [
-        [
-         1
-        ],
-        [
-         0
-        ]
-       ],
-       "device": "cpu",
-       "size_a": [
-        5000,
-        5000
-       ],
-       "size_b": [
-        5000
-       ]
-      },
-      "name": "matMulGeneral",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
-       "filename_suffix": 0,
-       "num_bytes": 3500000
-      },
-      "name": "writeNonMPI",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
-       "filename_suffix": 0,
-       "num_bytes": 6000000
-      },
-      "name": "readNonMPI",
-      "outcome": "ok"
-     }
-    ],
-    "script": "simulation.py"
-   },
-   1
-  ],
-  [
-   {
-    "argv": [
-     "--data_root_dir",
-     "ddsim_output/min2/sim_output",
-     "--instance_index",
-     "1",
-     "--phase",
-     "0",
-     "--num_step",
-     "2"
-    ],
-    "kernels": [
-     {
-      "args": {
-       "device": "cpu",
-       "size": 5000
-      },
-      "name": "generateRandomNumber",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 5000
-      },
-      "name": "generateRandomNumber",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 5000
-      },
-      "name": "axpy",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 5000
-      },
-      "name": "axpy",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 25000000
-      },
-      "name": "generateRandomNumber",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "num_op": 1,
-       "op": "square",
-       "size": 25000000
-      },
-      "name": "inplaceCompute",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "axis": [
-        [
-         1
-        ],
-        [
-         0
-        ]
-       ],
-       "device": "cpu",
-       "size_a": [
-        5000,
-        5000
-       ],
-       "size_b": [
-        5000
-       ]
-      },
-      "name": "matMulGeneral",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "data_root_dir": "ddsim_output/min2/sim_output/phase0/ckpt/",
-       "filename_suffix": 1,
-       "num_bytes": 3500000
-      },
-      "name": "writeNonMPI",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 5000
-      },
-      "name": "axpy",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 5000
-      },
-      "name": "axpy",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "size": 25000000
-      },
-      "name": "generateRandomNumber",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "device": "cpu",
-       "num_op": 1,
-       "op": "square",
-       "size": 25000000
-      },
-      "name": "inplaceCompute",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "axis": [
-        [
-         1
-        ],
-        [
-         0
-        ]
-       ],
-       "device": "cpu",
-       "size_a": [
-        5000,
-        5000
-       ],
-       "size_b": [
-        5000
-       ]
-      },
-      "name": "matMulGeneral",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
-       "filename_suffix": 1,
-       "num_bytes": 3500000
-      },
-      "name": "writeNonMPI",
-      "outcome": "ok"
-     },
-     {
-      "args": {
-       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
-       "filename_suffix": 1,
-       "num_bytes": 6000000
-      },
-      "name": "readNonMPI",
-      "outcome": "ok"
-     }
-    ],
-    "script": "simulation.py"
-   },
-   1
-  ],
-  [
-   {
-    "argv": [
-     "--data_root_dir",
-     "ddsim_output/min2/sim_output",
+     "<RUN>/ddsim_output/min1/sim_output",
+     "--model_dir",
+     "<RUN>/ddsim_output/min1/model_output/train",
+     "--output_dir",
+     "<RUN>/ddsim_output/min1/model_output/select",
      "--instance_index",
      "1",
      "--phase",
@@ -1949,7 +1585,7 @@
     "kernels": [
      {
       "args": {
-       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/model_output/train/phase0/",
        "filename_suffix": 1,
        "num_bytes": 6000000
       },
@@ -1958,7 +1594,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min1/model_output/select/phase0/",
        "filename_suffix": 1,
        "num_bytes": 3500000
       },
@@ -1974,7 +1610,353 @@
    {
     "argv": [
      "--data_root_dir",
-     "ddsim_output/min2/sim_output",
+     "<RUN>/ddsim_output/min2/sim_output",
+     "--instance_index",
+     "0",
+     "--phase",
+     "0",
+     "--num_step",
+     "2"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "data_root_dir": "<RUN>/ddsim_output/min2/sim_output/phase0/ckpt/",
+       "filename_suffix": 0,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "data_root_dir": "<RUN>/ddsim_output/min2/sim_output/phase0/",
+       "filename_suffix": 0,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "data_root_dir": "<RUN>/ddsim_output/min2/sim_output/phase0/",
+       "filename_suffix": 0,
+       "num_bytes": 6000000
+      },
+      "name": "readNonMPI",
+      "outcome": "ok"
+     }
+    ],
+    "script": "simulation.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "<RUN>/ddsim_output/min2/sim_output",
+     "--instance_index",
+     "1",
+     "--phase",
+     "0",
+     "--num_step",
+     "2"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "data_root_dir": "<RUN>/ddsim_output/min2/sim_output/phase0/ckpt/",
+       "filename_suffix": 1,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 5000
+      },
+      "name": "axpy",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "size": 25000000
+      },
+      "name": "generateRandomNumber",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "device": "cpu",
+       "num_op": 1,
+       "op": "square",
+       "size": 25000000
+      },
+      "name": "inplaceCompute",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "axis": [
+        [
+         1
+        ],
+        [
+         0
+        ]
+       ],
+       "device": "cpu",
+       "size_a": [
+        5000,
+        5000
+       ],
+       "size_b": [
+        5000
+       ]
+      },
+      "name": "matMulGeneral",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "data_root_dir": "<RUN>/ddsim_output/min2/sim_output/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "data_root_dir": "<RUN>/ddsim_output/min2/sim_output/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 6000000
+      },
+      "name": "readNonMPI",
+      "outcome": "ok"
+     }
+    ],
+    "script": "simulation.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "<RUN>/ddsim_output/min2/sim_output",
      "--instance_index",
      "2",
      "--phase",
@@ -2057,7 +2039,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min2/sim_output/phase0/ckpt/",
+       "data_root_dir": "<RUN>/ddsim_output/min2/sim_output/phase0/ckpt/",
        "filename_suffix": 2,
        "num_bytes": 3500000
       },
@@ -2122,7 +2104,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min2/sim_output/phase0/",
        "filename_suffix": 2,
        "num_bytes": 3500000
       },
@@ -2131,7 +2113,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min2/sim_output/phase0/",
        "filename_suffix": 2,
        "num_bytes": 6000000
       },
@@ -2147,9 +2129,11 @@
    {
     "argv": [
      "--data_root_dir",
-     "ddsim_output/min2/sim_output",
+     "<RUN>/ddsim_output/min2/sim_output",
      "--model_dir",
-     "ddsim_output/min2/model_output/predict",
+     "<RUN>/ddsim_output/min2/model_output/predict",
+     "--train_dir",
+     "<RUN>/ddsim_output/min2/model_output/train",
      "--instance_index",
      "1",
      "--iteration",
@@ -2163,7 +2147,7 @@
      "--num_mult",
      "1",
      "--output_file",
-     "ddsim_output/min2/predictions.yaml"
+     "<RUN>/ddsim_output/min2/predictions.yaml"
     ],
     "kernels": [
      {
@@ -2175,7 +2159,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min2/sim_output/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min2/model_output/train/phase0/",
        "filename_suffix": 1,
        "num_bytes": 0
       },
@@ -2293,7 +2277,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min2/model_output/predict/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min2/model_output/predict/phase0/",
        "filename_suffix": 1,
        "num_bytes": 3500000
       },
@@ -2309,10 +2293,12 @@
    {
     "argv": [
      "--data_root_dir",
-     "ddsim_output/min2/sim_output",
+     "<RUN>/ddsim_output/min2/sim_output",
      "--model_dir",
-     "ddsim_output/min2/model_output/train",
+     "<RUN>/ddsim_output/min2/model_output/train",
      "--instance_index",
+     "1",
+     "--sim_index",
      "1",
      "--phase",
      "0",
@@ -2322,7 +2308,7 @@
     "kernels": [
      {
       "args": {
-       "data_root_dir": "ddsim_output/min2/sim_output/phase0/ckpt/",
+       "data_root_dir": "<RUN>/ddsim_output/min2/sim_output/phase0/ckpt/",
        "filename_suffix": 1,
        "num_bytes": 0
       },
@@ -2974,7 +2960,7 @@
      },
      {
       "args": {
-       "data_root_dir": "ddsim_output/min2/model_output/train/phase0/",
+       "data_root_dir": "<RUN>/ddsim_output/min2/model_output/train/phase0/",
        "filename_suffix": 1,
        "num_bytes": 3500000
       },
@@ -2983,6 +2969,44 @@
      }
     ],
     "script": "training.py"
+   },
+   1
+  ],
+  [
+   {
+    "argv": [
+     "--data_root_dir",
+     "<RUN>/ddsim_output/min2/sim_output",
+     "--model_dir",
+     "<RUN>/ddsim_output/min2/model_output/train",
+     "--output_dir",
+     "<RUN>/ddsim_output/min2/model_output/select",
+     "--instance_index",
+     "1",
+     "--phase",
+     "0"
+    ],
+    "kernels": [
+     {
+      "args": {
+       "data_root_dir": "<RUN>/ddsim_output/min2/model_output/train/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 6000000
+      },
+      "name": "readNonMPI",
+      "outcome": "ok"
+     },
+     {
+      "args": {
+       "data_root_dir": "<RUN>/ddsim_output/min2/model_output/select/phase0/",
+       "filename_suffix": 1,
+       "num_bytes": 3500000
+      },
+      "name": "writeNonMPI",
+      "outcome": "ok"
+     }
+    ],
+    "script": "selection.py"
    },
    1
   ]

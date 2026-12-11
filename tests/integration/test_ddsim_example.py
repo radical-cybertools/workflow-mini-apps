@@ -5,13 +5,16 @@ no backend and run in seconds.  They are ported from DeepDriveSim's
 ``tests/unit/test_miniapps_workflow.py`` and ``tests/unit/test_ddmd_manager.py`` (9ff5c82).
 The example itself runs end to end in the equivalence harness (``ddsim_example``), whose
 tiny config is chosen so the steering does not depend on timing; the timing-dependent
-paths (re-queue, prediction kills, seeding, retries) are tested here.
+paths (re-queue, prediction kills, seeding, retries) are tested here, with the guards
+the example adds: config validation, safe deletion of its outputs, re-run steering
+tasks, and task scripts that read only files that exist (``TestTaskScripts`` runs them).
 """
 
 import asyncio
 import importlib.util
 import inspect
 import logging
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -38,7 +41,8 @@ class FakeFlow:
     """Stands in for the WorkflowEngine: each task call is an asyncio task.
 
     ``hold``: sim indices whose first simulation attempt runs until it is cancelled.
-    ``fail``: sim index -> number of attempts that raise before one succeeds.
+    ``fail``: sim index, or task name ("training", ...) -> number of attempts that
+    raise before one succeeds.
     ``effects``: task name -> callable run when the task finishes (e.g. writing
     the prediction file).
     """
@@ -65,6 +69,9 @@ class FakeFlow:
                 if name == "simulation" and self.fail.get(sim_idx, 0) > 0:
                     self.fail[sim_idx] -= 1
                     raise RuntimeError(f"sim {sim_idx} failed")
+                if name != "simulation" and self.fail.get(name, 0) > 0:
+                    self.fail[name] -= 1
+                    raise RuntimeError(f"{name} failed")
                 if name in self.effects:
                     self.effects[name]()
                 return command
@@ -172,6 +179,38 @@ class TestCommands:
         cmd = r._selection_cmd()
         assert "tasks/selection.py" in cmd
         assert "--instance_index 1 " in cmd
+
+    def test_selection_reads_the_model_and_writes_its_own_dir(self, tmp_path):
+        # it used to read and overwrite phase<N>/data_0_<iteration>.h5: a sim's output
+        r = make_replica(tmp_path)
+        cmd = r._selection_cmd()
+        assert f"--model_dir {r.model_dir} " in cmd
+        assert f"--output_dir {r.selection_dir} " in cmd
+        assert r.selection_dir not in (r.sim_output_dir, r.model_dir, r.prediction_dir)
+
+    def test_prediction_reads_the_trained_model(self, tmp_path):
+        r = make_replica(tmp_path)
+        assert f"--train_dir {r.model_dir} " in r._prediction_cmd()
+
+    def test_num_mult_outlier_is_configurable(self, tmp_path):
+        cfg = make_cfg()
+        assert "--num_mult_outlier 1 " in make_replica(tmp_path, cfg)._prediction_cmd()
+        cfg["prediction"]["num_mult_outlier"] = 4
+        assert "--num_mult_outlier 4 " in make_replica(tmp_path, cfg)._prediction_cmd()
+
+    def test_training_reads_a_completed_sims_checkpoint(self, tmp_path):
+        r = make_replica(tmp_path)
+        assert r.data_sim() is None
+        r.iteration = 2
+        r.completed_sims = {0, 1, 2}
+        r.finished_sims = {0, 1, 2}
+        assert "--sim_index 2 " in r._training_cmd()  # sim <iteration>, as DeepDriveSim
+        r.finished_sims = {0, 1}  # sim 2 was killed by prediction
+        assert r.data_sim() == 1
+        r.finished_sims = set()  # only prediction kills: their checkpoint exists
+        assert r.data_sim() == 2
+        r.iteration = 5
+        assert r.data_sim() == 2
 
     def test_task_scripts_exist(self):
         for script in ("simulation", "training", "agent", "selection"):
@@ -354,7 +393,8 @@ class TestSimLifecycle:
                 t.cancel()
             return running, r.sim_batch_size
 
-        # max_sim_batch + training_cores slots at the start
+        # max_sim_batch + training_cores slots at the start: until a sim ends, sims also
+        # use the training slots (DeepDriveSim's design; free_resources_for_train)
         assert run(go()) == ([0, 1, 2], 0)
 
     def test_completed_sim_frees_its_slot_capped(self, tmp_path):
@@ -389,6 +429,31 @@ class TestSimLifecycle:
         requeued, failed, completed = run(go())
         assert requeued == 2  # max_retries re-runs
         assert failed == {0} and not completed
+
+    def _cancelled(self):
+        future = asyncio.get_running_loop().create_future()
+        future.cancel()
+        return future
+
+    def test_requeue_is_immediate(self, tmp_path):
+        # no window in which the sim is neither running nor queued
+        async def go():
+            r = make_replica(tmp_path)
+            r.sim_inputs[1] = 1
+            r._on_sim_done(self._cancelled(), 1)
+            return r.sim_task_queue.qsize()
+
+        assert run(go()) == 1
+
+    def test_cancel_at_shutdown_is_not_requeued(self, tmp_path):
+        async def go():
+            r = make_replica(tmp_path)
+            r.sim_inputs[1] = 1
+            r.shutting_down.set()
+            r._on_sim_done(self._cancelled(), 1)
+            return r.sim_task_queue.qsize(), r.completed_sims
+
+        assert run(go()) == (0, set())
 
     def test_resource_cancel_requeues(self, tmp_path):
         async def go():
@@ -442,6 +507,22 @@ class TestFreeResourcesForTraining:
         remaining, requeued = run(go())
         assert remaining == [2]
         assert requeued == 2
+
+    def test_dragon_cancels_nothing(self, tmp_path):
+        async def go():
+            flow = FakeFlow()
+            flow.hold = {0}
+            r = make_replica(tmp_path, make_cfg(free_resources_for_train=True), flow)
+            r.engine = "dragon"  # descriptions are built; only the engine name matters here
+            task = r.simulation(sim_inputs={"sim_idx": 0})
+            r.registered_sims[0] = task
+            await settle()
+            await r.free_resources_for_training()
+            alive = not task.done()
+            task.cancel()
+            return alive, r.free_resources_for_train
+
+        assert run(go()) == (True, False)
 
     def test_counts_only_running_tasks(self, tmp_path):
         async def go():
@@ -523,6 +604,47 @@ class TestTrainModel:
         assert run(go()) == (5, 5)
 
 
+# -------------------------------------------------------------------- steering tasks
+class TestSteeringTasks:
+    def test_failed_training_is_rerun(self, tmp_path):
+        async def go():
+            flow = FakeFlow()
+            flow.fail = {"training": 1}
+            r = make_replica(tmp_path, flow=flow)
+            await r.train_model()
+            return flow.count("training"), flow.count("selection")
+
+        assert run(go()) == (2, 1)
+
+    @pytest.mark.parametrize("stage", ["training", "selection", "prediction"])
+    def test_stage_failing_every_time_stops_the_campaign(self, tmp_path, stage):
+        async def go():
+            flow = FakeFlow()
+            flow.fail = {stage: 99}
+            r = make_replica(tmp_path, make_cfg(total_num_sim=2, max_total_sims=2), flow)
+            flow.effects["prediction"] = lambda: r.prediction_file.write_text("{}\n")
+            with pytest.raises(ddsim.SteeringTaskError, match=stage):
+                await r.run()
+            return flow.count(stage), r.registered_sims
+
+        attempts, registered = run(go())
+        assert attempts == 3  # max_retries re-runs
+        assert not registered
+
+    def test_failing_campaign_stops_the_others(self, tmp_path):
+        async def go():
+            flow = FakeFlow()
+            flow.fail = {"training": 99}
+            cfg = make_cfg(num_replicas=2, total_num_sim=2, max_total_sims=2)
+            cfg["outputs"] = {"dir": str(tmp_path / "out")}
+            with pytest.raises(ddsim.SteeringTaskError):
+                await ddsim.miniapp_workflow(cfg, flow, logging.getLogger("t"))
+            await settle()
+            return [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+
+        assert run(go()) == []  # nothing left running
+
+
 # ----------------------------------------------------------------------- whole campaign
 class TestRun:
     def test_campaign_runs_to_the_end(self, tmp_path):
@@ -551,3 +673,171 @@ class TestRun:
         flow, result = run(go())
         assert result["completed"] == 3
         assert flow.count("simulation") == 4  # sim 2 twice
+
+    def test_every_sim_failing_ends_without_training(self, tmp_path):
+        async def go():
+            flow = FakeFlow()
+            flow.fail = {0: 9, 1: 9, 2: 9}
+            r = make_replica(tmp_path, make_cfg(total_num_sim=3, max_total_sims=3), flow)
+            result = await r.run()
+            return flow, result
+
+        flow, result = run(go())
+        assert result == {"completed": 0, "failed": 3, "trainings": 0}
+        assert flow.count("training") == 0 and flow.count("simulation") == 9
+
+
+# ------------------------------------------------------------------------ the config
+class TestConfig:
+    def _cfg(self, tmp_path, **outputs):
+        cfg = make_cfg()
+        cfg["outputs"] = {"dir": str(tmp_path / "out"), **outputs}
+        return cfg
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            ddsim.TASKS.parent / "config.yaml",
+            REPO / "tests/equivalence/configs/ddsim_example.tiny.yaml",
+        ],
+    )
+    def test_shipped_configs_are_valid(self, path):
+        cfg = ddsim.load_cfg(path)
+        cfg["engine"] = "concurrent"
+        ddsim.validate_cfg(cfg)
+
+    def test_reports_every_problem(self, tmp_path):
+        cfg = self._cfg(tmp_path)
+        cfg["total_num_sim"] = 5  # a DeepDriveSim (flat) key
+        cfg["campaign"].update(max_total_sims=2, total_num_sim=4, prediction_threshold=2)
+        cfg["campaign"]["typo_key"] = 1
+        cfg["dragon"] = {"gpus_per_node": 2, "gpu_id": 2}
+        cfg["engine"] = "slurm"
+        with pytest.raises(ValueError) as err:
+            ddsim.validate_cfg(cfg)
+        for text in (
+            "unknown key 'total_num_sim'",
+            "campaign.typo_key",
+            "max_total_sims (2) < total_num_sim (4)",
+            "prediction_threshold: 2.0 must be between",
+            "gpu_id (2) must be < dragon.gpus_per_node (2)",
+            "engine 'slurm'",
+        ):
+            assert text in str(err.value)
+
+    def test_not_a_number(self, tmp_path):
+        cfg = self._cfg(tmp_path)
+        cfg["campaign"]["max_sim_batch"] = "four"
+        with pytest.raises(ValueError, match="max_sim_batch: 'four' is not a number"):
+            ddsim.validate_cfg(cfg)
+
+    @pytest.mark.parametrize("bad", [".", "..", "~", "/"])
+    def test_outputs_dir_that_holds_the_users_files_is_refused(self, tmp_path, bad):
+        cfg = self._cfg(tmp_path)
+        cfg["outputs"]["dir"] = bad
+        with pytest.raises(ValueError, match="use a dedicated directory"):
+            ddsim.validate_cfg(cfg)
+
+    def test_remove_outputs_deletes_only_the_campaign_dirs(self, tmp_path):
+        cfg = self._cfg(tmp_path)
+        cfg["campaign"]["num_replicas"] = 2
+        out = tmp_path / "out"
+        for name in ("min1", "min2"):
+            (out / name / "sim_output").mkdir(parents=True)
+        (out / "notes.txt").write_text("the user's")
+        ddsim.remove_outputs(cfg)
+        assert sorted(p.name for p in out.iterdir()) == ["notes.txt"]
+        (out / "notes.txt").unlink()
+        ddsim.remove_outputs(cfg)
+        assert not out.exists()  # removed once empty
+
+    def test_script_exits_on_a_bad_config(self, tmp_path):
+        bad = tmp_path / "bad.yaml"
+        bad.write_text("campaign:\n  num_replicas: 0\noutputs:\n  dir: .\n")
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "--config", str(bad)],
+            capture_output=True, text=True, cwd=tmp_path, timeout=120,
+        )
+        assert proc.returncode != 0
+        assert "num_replicas: 0 must be >= 1" in proc.stderr
+        assert "use a dedicated directory" in proc.stderr
+        assert not (tmp_path / "telemetry").exists()  # nothing started
+
+
+# ---------------------------------------------------------------------- task scripts
+class TestTaskScripts:
+    """The task scripts on real files: each reads only files that exist."""
+
+    @pytest.fixture(autouse=True)
+    def _needs_io(self):
+        pytest.importorskip("h5py")
+        pytest.importorskip("mpi4py")
+
+    def _h5(self, path):
+        import h5py
+        import numpy as np
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with h5py.File(path, "w") as f:
+            f.create_dataset("data", data=np.zeros(16, dtype=np.float32))
+        return path
+
+    def _run(self, script, *args):
+        proc = subprocess.run(
+            [sys.executable, str(ddsim.TASKS / script), *map(str, args)],
+            capture_output=True, text=True, timeout=120,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        return proc
+
+    def test_selection_after_a_prediction_kill(self, tmp_path):
+        # iteration 4 while sim 4 was killed by prediction: it has no final output
+        sims, model, out = tmp_path / "sim_output", tmp_path / "train", tmp_path / "select"
+        own = self._h5(sims / "phase0" / "data_0_1.h5").read_bytes()
+        self._h5(model / "phase0" / "data_0_4.h5")
+        self._run(
+            "selection.py", "--data_root_dir", sims, "--model_dir", model,
+            "--output_dir", out, "--instance_index", 4, "--read_size", 64, "--write_size", 64,
+        )
+        assert (out / "phase0" / "data_0_4.h5").is_file()
+        assert sorted(p.name for p in (sims / "phase0").iterdir()) == ["data_0_1.h5"]
+        assert (sims / "phase0" / "data_0_1.h5").read_bytes() == own
+
+    def test_selection_never_writes_a_sims_output_by_default(self, tmp_path):
+        sims = tmp_path / "sim_output"
+        sim1 = self._h5(sims / "phase0" / "data_0_1.h5")
+        own = sim1.read_bytes()
+        self._run(
+            "selection.py", "--data_root_dir", sims, "--instance_index", 1,
+            "--read_size", 64, "--write_size", 128,
+        )
+        assert sim1.read_bytes() == own
+        assert (sims / "phase0" / "selection" / "data_0_1.h5").is_file()
+
+    def test_training_reads_the_given_sims_checkpoint(self, tmp_path):
+        sims, model = tmp_path / "sim_output", tmp_path / "train"
+        self._h5(sims / "phase0" / "ckpt" / "data_0_3.h5")  # no checkpoint of sim 5
+        self._run(
+            "training.py", "--data_root_dir", sims, "--model_dir", model,
+            "--instance_index", 5, "--sim_index", 3, "--device", "cpu",
+            "--preprocess_time", 0, "--num_epochs", 1, "--num_sample", 2,
+            "--dense_dim_in", 4, "--dense_dim_out", 2, "--write_size", 64,
+        )
+        assert (model / "phase0" / "data_0_5.h5").is_file()
+
+    def test_prediction_reads_the_model_and_scores_running_sims(self, tmp_path):
+        import yaml
+
+        sims, model, pred = tmp_path / "sim_output", tmp_path / "train", tmp_path / "pred"
+        for i in (0, 1):  # running sims: early checkpoints only, no final output
+            self._h5(sims / "phase0" / "ckpt" / f"data_0_{i}.h5")
+        self._h5(model / "phase0" / "data_0_2.h5")
+        scores = tmp_path / "predictions.yaml"
+        self._run(
+            "agent.py", "--data_root_dir", sims, "--model_dir", pred, "--train_dir", model,
+            "--instance_index", 2, "--iteration", 2, "--output_file", scores,
+            "--device", "cpu", "--preprocess_time", 0, "--num_epochs", 1, "--num_mult", 1,
+            "--num_mult_outlier", 1, "--num_sample", 2, "--dense_dim_in", 4,
+            "--dense_dim_out", 2, "--write_size", 64,
+        )
+        assert sorted(yaml.safe_load(scores.read_text())) == [0, 1]

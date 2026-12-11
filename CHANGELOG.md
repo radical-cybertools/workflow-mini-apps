@@ -9,8 +9,19 @@
   `run_miniapp`/`miniapp_workflow` and `MiniApp`, scope `ddsim`, a `config.yaml` that keeps
   DeepDriveSim's key names in sections, and the task scripts in `tasks/`. `Replica` holds
   DeepDriveSim's `DDSimManager` and `MiniAppsWorkflow` logic; `--backend` picks Dragon or the
-  Concurrent backend (default `$DDSIM_BACKEND`, else Dragon). On the harness's tiny config it
-  runs the same tasks, commands and kernel calls as DeepDriveSim `9ff5c82`.
+  Concurrent backend (default `$DDSIM_BACKEND`, else Concurrent). On the harness's tiny config
+  it runs the same tasks and kernel calls as DeepDriveSim `9ff5c82`.
+- **`examples/ddsim`: fixes and guards over DeepDriveSim's workflow.** Selection no longer
+  reads and overwrites simulation `<iteration>`'s output (a run crashed when that simulation
+  had been killed by prediction): it reads the trained model and writes to
+  `model_output/select/`; prediction reads the trained model too; training reads the
+  checkpoint of a simulation that has completed. Failed training, selection and prediction
+  tasks are re-run up to `max_retries` times, then stop the run (`SteeringTaskError`) and every
+  campaign; a campaign whose simulations all failed ends without training. Re-queuing is
+  immediate, `free_resources_for_train` does nothing on Dragon, the config is checked before
+  the run (unknown keys, ranges, an `outputs.dir` that would delete the user's files), and
+  only the campaign directories are deleted at the end. `ruff check` in CI covers
+  `examples/ddsim`.
 - **Equivalence harness: steered examples.** `ddsim_example` is compared as multisets, like
   the DeepDriveSim case, in dry and real mode; its goldens are captured from this tree, as it
   has no baseline (`run_equiv.py capture` does so for a steered example; `pair` skips it). The
@@ -18,7 +29,8 @@
   with `<TREE>`.
 - **`tests/integration/test_ddsim_example.py`**: the campaign logic (commands, task
   descriptions, the training trigger, retries, re-queues, prediction kills, seeding, a whole
-  campaign), with a stand-in engine; ported from DeepDriveSim's unit tests.
+  campaign), with a stand-in engine; ported from DeepDriveSim's unit tests; plus the guards
+  above, and the task scripts run on real files.
 
 ### Changed
 
