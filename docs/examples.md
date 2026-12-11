@@ -169,8 +169,8 @@ When a simulation still runs as training starts, whether it is cancelled, and ho
 times training runs, depend on timing, so the number of tasks varies from run to run.
 The script checks its config before it starts, re-runs failed tasks up to `max_retries`
 times, and stops the run if training, selection or prediction keeps failing. Its README
-maps DeepDriveSim's config keys to this example's `config.yaml` and lists what it fixes
-in DeepDriveSim's workflow.
+maps DeepDriveSim's config keys to this example's `config.yaml`; the CHANGELOG lists what
+it fixes in DeepDriveSim's workflow.
 
 ## dragon-mpi: MPI tasks
 
