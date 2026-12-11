@@ -1,7 +1,7 @@
 # DDSim Workflow Mini-app
 Workflow mini-app of an AI-steered ensemble of simulations, ported from DeepDriveSim's
-MiniApps workflow (`workflows/miniapps_workflow` at
-[`9ff5c82`](https://github.com/radical-collaboration/DeepDriveSim/commit/9ff5c82)).
+MiniApps workflow
+([`workflows/miniapps_workflow`](https://github.com/radical-collaboration/DeepDriveSim/tree/devel/workflows/miniapps_workflow)).
 
 Each *campaign* (a replica) runs simulations from a queue, a few at a time. Each
 simulation writes an early checkpoint at 10% of its steps, then its final output. When
@@ -121,8 +121,8 @@ class, `Replica`, with these fixes:
 - Training, selection and prediction are re-run on failure (see above); the task scripts
   take `--device auto|cpu|gpu`, and `prediction.num_mult_outlier` is in the config.
 
-On the harness's tiny config it runs the same tasks and kernel calls as DeepDriveSim at
-`9ff5c82`; the commands differ by the new arguments, and selection and prediction read
+On the harness's tiny config it runs the same tasks and kernel calls as DeepDriveSim;
+the commands differ by the new arguments, and selection and prediction read
 and write the files above. Left out: DeepDriveSim's `@flow.block` around each campaign (the tasks are
 in the `ddsim` workflow scope instead), its stage-timer telemetry event
 (`ddsim.MiniAppsStageTimer`; the task spans give the same durations) and its logger
