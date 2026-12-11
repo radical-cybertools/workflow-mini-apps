@@ -45,7 +45,7 @@
    ],
    "segments": {
     "core": "8ad51aec0f469ff7d63564df7369290fc02cbb94c6ef0db7367a1e19d24e8fe2",
-    "helpers": "5635a5cdb03792acb8431ca73b84573b895b98fca064058ef7d9643c765e5008",
+    "helpers": "b300414509ebe3a2aeec0751f219e03ac81de30bfbcbdb4ff0dc58b9c8edf556",
     "main_head": "e5dbd4094496166474110b7bd671e6c5d86723c5dc1599f11033c69365b3c735",
     "main_tail": "f552e3c408b2048b426835e826da23086049ff0acb9812a10eab8dd8f61028e7",
     "prologue": "5d22e787a0f0540d3459d00339c040794eef17cf24fd9ec9038858c26b5b0aba"
@@ -270,7 +270,7 @@
    "workflows/miniapps_workflow/training.py": "a21b307a2ecaff97514077fe0a3ceac76cf155570a800e460cab1df680cb0f80"
   },
   "ddsim_example": {
-   "examples/ddsim/config.yaml": "364f7a5b6c66fbfd8852a1918ecb8c34a60e2386e023caf7d1b0563080b576b2",
+   "examples/ddsim/config.yaml": "1a3078640a46fc1fcc61448242953b9231680ec437401e9b7eea732e2525a99f",
    "examples/ddsim/tasks/agent.py": "ce2037f389a8783169251032864dd181353c62e8e8813804d0aeb7a1c8dbef9c",
    "examples/ddsim/tasks/selection.py": "6aff7691e002fbc7b101c77bc1d280611b7a32918b9990d5346e1fb72fabd55a",
    "examples/ddsim/tasks/simulation.py": "731159a6f375bbb4a7778a5d07df549575dda2cfba5bea23f9dbe4375301e3b5",

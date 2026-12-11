@@ -68,7 +68,10 @@ Navigate to the example and launch the workflow mini-app on the Concurrent backe
 To launch it using Dragon with a single node
 - `$ dragon -s miniapp_ddsim.py --backend dragon`
 
-Remove the `-s` to run the workflow with more than one node.
+Remove the `-s` to run the workflow with more than one node. Dragon pins training and
+prediction to `dragon.gpu_id` and the simulations to the node's other GPUs; on a node
+without GPUs, set `gpus_per_node: 0` under `dragon` in `config.yaml`, or the run waits
+for a GPU that does not exist.
 `--backend` defaults to `$DDSIM_BACKEND`, else `concurrent`. Training and prediction
 each sleep 20 s, so even a small run takes a few minutes.
 

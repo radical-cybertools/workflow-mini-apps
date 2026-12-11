@@ -277,6 +277,11 @@ class TestTaskDescriptions:
     def test_selection_is_one_process_without_gpu(self, tmp_path, dragon_policy):
         assert self._dragon(tmp_path, 4, 0)["selection"].gpu_affinity is None
 
+    def test_cpu_node_pins_nothing(self, tmp_path, dragon_policy):
+        # gpus_per_node 0: Dragon would otherwise wait for a GPU that does not exist
+        policies = self._dragon(tmp_path, 0, 0)
+        assert all(p.gpu_affinity is None for p in policies.values())
+
 
 # ------------------------------------------------------------------- training trigger
 class TestCheckTrainStatus:
@@ -712,6 +717,9 @@ class TestConfig:
         cfg["campaign"].update(max_total_sims=2, total_num_sim=4, prediction_threshold=2)
         cfg["campaign"]["typo_key"] = 1
         cfg["dragon"] = {"gpus_per_node": 2, "gpu_id": 2}
+        ok = self._cfg(tmp_path)
+        ok["dragon"] = {"gpus_per_node": 0, "gpu_id": 0}  # a CPU node
+        ddsim.validate_cfg(ok)
         cfg["engine"] = "slurm"
         with pytest.raises(ValueError) as err:
             ddsim.validate_cfg(cfg)

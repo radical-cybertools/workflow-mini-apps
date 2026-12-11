@@ -36,7 +36,7 @@ prediction:
 
 # Dragon only: GPU placement of the tasks on a node
 dragon:
-  gpus_per_node: 4              # GPUs on the node
+  gpus_per_node: 4              # GPUs on the node; 0 on a CPU node (no GPU pinning)
   gpu_id:        0              # GPU for training and prediction; simulations use the others
 
 # Python interpreter for the task scripts in tasks/; empty uses the one running this script.

@@ -84,9 +84,9 @@ def validate_cfg(cfg):
     number("training", "num_epochs", 1000, low=1)
     number("prediction", "num_mult", 1, low=1)
     number("prediction", "num_mult_outlier", 1, low=0)
-    gpus = number("dragon", "gpus_per_node", 4, low=1)
+    gpus = number("dragon", "gpus_per_node", 4, low=0)
     gpu_id = number("dragon", "gpu_id", 0, low=0)
-    if gpus is not None and gpu_id is not None and gpu_id >= gpus:
+    if gpus and gpu_id is not None and gpu_id >= gpus:  # 0: a CPU node, no pinning
         problems.append(f"dragon.gpu_id ({gpu_id}) must be < dragon.gpus_per_node ({gpus})")
     if cfg.get("engine", "concurrent") not in ("dragon", "concurrent"):
         problems.append(f"engine {cfg.get('engine')!r}: expected 'dragon' or 'concurrent'")
@@ -290,10 +290,15 @@ class Replica:
 
         On Dragon, GPU affinity is pinned through a Policy: gpu_id is kept for training
         and prediction, simulations share the other GPUs, selection is one process with
-        no GPU.  The Concurrent backend takes plain cpus/gpus counts.
+        no GPU.  With gpus_per_node 0 (a CPU node) nothing is pinned: Dragon would wait
+        for a GPU that does not exist.  The Concurrent backend takes plain cpus/gpus
+        counts.
         """
         if self.engine == "dragon":
             from dragon.infrastructure.policy import Policy
+
+            if self.gpus_per_node == 0:
+                return tuple({"process_template": {"policy": Policy()}} for _ in range(4))
 
             sim_gpus = [g for g in range(self.gpus_per_node) if g != self.gpu_id]
             # one GPU on the node: no spare GPU, so Dragon places simulations freely
