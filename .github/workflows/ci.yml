@@ -28,3 +28,22 @@ jobs:
         run: pytest -q
       - name: Docs
         run: mkdocs build --strict
+
+  # examples/agentic-impeccable with Flowgentic, which the job above does not install (its
+  # Flowgentic tests skip there): the commit the example is pinned to.
+  agentic-impeccable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install, with Flowgentic
+        run: >-
+          pip install -e ".[workflow,test,plot]"
+          "flowgentic[agents] @ git+https://github.com/stride-research/flowgentic@4f21af5e6098f284a9d92df94e683da2eba1da2b"
+      - name: The example's tests
+        run: >-
+          pytest -q tests/unit/test_impeccable_*.py tests/integration/test_agentic_impeccable.py
+          tests/integration/test_impeccable_boundaries.py

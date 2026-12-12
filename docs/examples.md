@@ -6,7 +6,9 @@ install, follow [Run on HPC](hpc.md).
 
 All of them use the [MiniApp script](api/miniapp.md#the-script). The workflow examples
 keep their sizes in `config.yaml` and run under Dragon with GPU kernels in some tasks; see
-[Run on HPC](hpc.md). agentic-screening takes flags instead, and runs on a laptop too. To try MiniApp on a laptop first, use the
+[Run on HPC](hpc.md). agentic-screening takes flags instead, and runs on a laptop too.
+agentic-impeccable keeps its sizes in a YAML config of its own (`--config configs/*.yaml`),
+and runs on a laptop too. To try MiniApp on a laptop first, use the
 [Quick start](getting-started.md#quick-start).
 
 **Reading the graphs.** A solid arrow is a dependency: the engine starts the second task
@@ -21,6 +23,7 @@ awaits the first tasks, then creates the next ones, often based on their results
 | [motif_6](#motif_6-adaptive-training) | adaptive training (hyperparameter search) | varies |
 | [dragon-mpi](#dragon-mpi-mpi-tasks) | a pipeline of MPI tasks | 4 |
 | [agentic-screening](#agentic-screening-a-campaign-of-agents) | a materials-screening campaign of AI agents | varies |
+| [agentic-impeccable](#agentic-impeccable-two-levels-of-steering) | a drug-discovery funnel steered by two levels of AI agents | varies |
 
 ## motif_2: multistage pipeline
 
@@ -210,6 +213,47 @@ counts instead; the README's "On the remote side" says how.
 
 Its `jobs/scale` runs the campaign at fixed sizes, from 1,000 agents on one node to 300,000 on
 30, as a chain of Slurm jobs, with Dragon across the nodes; its `jobs/README.md` says how.
+
+## agentic-impeccable: two levels of steering
+
+`examples/agentic-impeccable/miniapp_impeccable.py`, scope `impeccable`. A steering mini-app
+shaped like IMPECCABLE, a drug-discovery campaign (Al Saadi et al., ICPP 2021), with
+synthetic evidence: it does not validate IMPECCABLE's science. It is an instance of the
+Planner–Executor motif: a planner reads the evidence a task returns and commits the next
+action, and an executor runs it.
+
+Per protein target, a coordinator agent steers a funnel of stages: ML1 screening, S1 docking,
+S3-CG, then S2 and S3-FG. It sends each stage's compounds to an executor agent, which refines
+them with simulation tasks on the mini-app's engine and reports. A target ends with a confirmed
+lead, or when its budget runs out.
+
+```mermaid
+flowchart LR
+    C["coordinator<br/>(one per target)"] -->|"screen"| M["ML1<br/>(a task)"]
+    M -.->|"top 50"| C
+    C -->|"send(stage, compounds)"| E["executor agent"]
+    E -->|"dock, esmacs_cg,<br/>ddmd_round, esmacs_fg"| T["tasks"]
+    T -.->|"results"| E
+    E -.->|"report"| C
+    C -->|"stop(lead)"| X["done"]
+```
+
+Every call is checked and committed before it runs, and every result is marked usable before
+its agent is told. The events give each decision's latency and the latency of the work it
+started. The planner is a fixed rule (`fixture`, no model), models on vLLM servers, with
+OpenRouter for the coordinator as an option (`live`), or the decisions of a recorded run
+(`replay`). The evidence is seeded, so a run and its replay commit the same decisions, and a
+validator checks both.
+
+```shell
+python examples/agentic-impeccable/miniapp_impeccable.py run \
+    --config examples/agentic-impeccable/configs/small.yaml --planner fixture --run-dir runs/fixture
+```
+
+The agents run on Flowgentic, installed separately at the commit the example's README names.
+The tests that need it skip without it. Tasks run in threads by default, or on RHAPSODY's
+Dragon backend (`--runtime dragon`, under `dragon`). The example's README gives the funnel's
+numbers, the commands, what a run writes, the events and metrics, and the limits.
 
 ## Other directories
 

@@ -1,0 +1,84 @@
+# The pilot workload: the starting values, frozen by config_version.
+# Version 2: max_tokens 2048 (was 512), room for the largest legal reply.
+config_version: 2
+# the run
+seed: 1
+targets: 4
+admit: 4
+work_scale: 1
+kernel: matMulSimple2D
+kernel_size: 256
+# Placeholder: time one repetition on your machine (impeccable.workers.kernel_once) and
+# put that value in your config.
+kernel_s_per_rep: 0.01
+workers: 8
+executor_slots: 8
+# the library and its true energies (kcal/mol)
+library_size: 100000
+dg_mean: -7.0
+dg_spread: 1.2
+theta_lead: -10.0
+# ML1
+ml1_batch: 2000
+ml1_sigma: 1.5
+ml1_top: 50
+ml1_device: cpu
+# S1 (docking)
+sigma_s1_exh1: 1.0
+sigma_s1_exh4: 0.6
+# S3-CG
+sigma_cg: 0.7
+cg_refine_se: 0.35
+# S2 (pose refinement)
+pose_bias: 1.0
+pose_decay: 0.5
+pose_noise: 0.02
+pose_refine: 0.1
+# S3-FG
+sigma_fg: 0.3
+fg_refine_se: 0.25
+confirm_se: 0.25
+# caps per compound
+max_redock: 1
+max_cg_sets: 4
+max_s2_rounds: 4
+max_fg_sets: 4
+# caps per send
+send_dock: 20
+send_cg: 5
+send_fg: 2
+# cost, in budget units
+budget: 120.0
+cost_ml1: 1.0
+cost_s1_exh1: 0.05
+cost_s1_exh4: 0.2
+cost_cg: 0.5
+cost_s2: 4.0
+cost_fg: 5.0
+# durations, seconds on a rust node at work_scale 1
+dur_ml1: 0.5
+dur_s1_exh1: 0.05
+dur_s1_exh4: 0.2
+dur_cg: 0.5
+dur_s2: 4.0
+dur_fg: 5.0
+# the fixture planner's thresholds
+fx_fg_threshold: -9.0
+fx_cg_threshold: -8.5
+fx_redock_center: -8.5
+fx_redock_halfwidth: 0.5
+# the planner
+model: Qwen3-8B
+temperature: 0.0
+planner_seed: 0
+# The largest legal reply, 20 dock calls of one job, is about 800 of Qwen3's tokens; the model
+# stops at its last tool call, so the room costs nothing.
+max_tokens: 2048
+tool_choice: required
+thinking: false
+max_attempts: 2
+# Per agent, both levels: a coordinator that loops can need more than 60 calls.
+max_model_calls: 100
+timeout_s: 120.0
+outage_s: 60.0
+mcp_latency_ms: 0
