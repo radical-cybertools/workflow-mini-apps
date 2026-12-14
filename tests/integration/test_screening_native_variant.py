@@ -145,15 +145,9 @@ def test_native_worker_does_not_replace_shared_simulation_globals(entry, monkeyp
         return {"key": "result"}
 
     monkeypatch.setattr(tools, "run_simulation", compute)
-    replies = []
-    from types import SimpleNamespace
-
-    requests = iter(
-        [({"store_spec": "memory:worker-injection"}, SimpleNamespace(put=replies.append)), "STOP"]
-    )
-    tools.simulation_worker(SimpleNamespace(get=lambda: next(requests)))
+    result = tools.run_native_simulation(store_spec="memory:worker-injection")
     assert captured[0]["store"] is tools.native_store("memory:worker-injection")
-    assert replies == [{"key": "result"}]
+    assert result == {"key": "result"}
     assert sim.open_store is opener
 
 

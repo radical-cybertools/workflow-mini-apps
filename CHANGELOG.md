@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Native screening now delegates simulation queues, worker serving and pool
+  lifecycle to AUTONMI/RHAPSODY. The application keeps its simulation computation
+  and shared result storage. Requires their new native task-pool APIs.
+
 ### Added
 
 - Native screening now owns shared storage and host-local simulation pools by

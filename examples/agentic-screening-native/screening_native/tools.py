@@ -197,15 +197,6 @@ async def app__report(temperature: float, doping: float, score: float) -> str:
     return await invoke("report", {"temperature": temperature, "doping": doping, "score": score})
 
 
-def simulation_worker(queue):
-    """Serve simulation requests until STOP, returning errors rather than losing replies."""
-    while True:
-        request = queue.get()
-        if request == "STOP":
-            return
-        kwargs, reply = request
-        try:
-            value = run_simulation(**kwargs, store=native_store(kwargs["store_spec"]))
-        except Exception as exc:
-            value = {"error": f"{type(exc).__name__}: {exc}"}
-        reply.put(value)
+def run_native_simulation(**kwargs):
+    """Compute one application task; AUTONMI owns queue serving and worker lifetime."""
+    return run_simulation(**kwargs, store=native_store(kwargs["store_spec"]))

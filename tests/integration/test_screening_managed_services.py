@@ -2,8 +2,10 @@
 
 import importlib
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -12,7 +14,20 @@ sys.path[:0] = [
     str(ROOT / "examples/agentic-screening"),
     str(ROOT / "examples/agentic-screening-native"),
 ]
+pytest.importorskip("autonmi.native_tasks")
 services = importlib.import_module("screening_native.services")
+execution = pytest.importorskip("rhapsody.backends.execution.dragon_tasks")
+
+
+@contextmanager
+def using_backend(agents, workers, fake):
+    with (
+        patch.object(execution, "_dragon", return_value=fake),
+        patch.object(execution, "_resolve", return_value=lambda **kwargs: None),
+        patch.object(services, "_dictionary_factory", return_value=fake.DDict),
+    ):
+        with services.managed_services(agents, workers) as result:
+            yield result
 
 
 def backend(events, *, fail_start=False, join_timeout=False):
@@ -83,7 +98,7 @@ def backend(events, *, fail_start=False, join_timeout=False):
 
 def test_services_place_workers_and_destroy_in_reverse_order():
     events = []
-    with services.managed_services(512, 2, _backend=backend(events)) as (descriptor, hosts):
+    with using_backend(512, 2, backend(events)) as (descriptor, hosts):
         assert descriptor.directory == "descriptor" and hosts == ["node-0", "node-1"]
         assert events.count("pool") == 1
         assert ("workers", 2, "node-0") in events and ("workers", 2, "node-1") in events
@@ -99,9 +114,7 @@ def test_services_place_workers_and_destroy_in_reverse_order():
 def test_failure_closes_pool_before_storage(startup_failure):
     events = []
     with pytest.raises(RuntimeError):
-        with services.managed_services(
-            512, 2, _backend=backend(events, fail_start=startup_failure)
-        ):
+        with using_backend(512, 2, backend(events, fail_start=startup_failure)):
             raise RuntimeError("workflow failed")
     assert "close pool" in events and "destroy dictionary" in events
     assert not any(isinstance(e, tuple) and e[0] == "stop" for e in events)
@@ -109,7 +122,7 @@ def test_failure_closes_pool_before_storage(startup_failure):
 
 def test_graceful_timeout_forces_pool_shutdown():
     events = []
-    with services.managed_services(512, 1, _backend=backend(events, join_timeout=True)):
+    with using_backend(512, 1, backend(events, join_timeout=True)):
         pass
     assert (
         events.index("force stop") < events.index("close pool") < events.index("destroy dictionary")
@@ -119,12 +132,10 @@ def test_graceful_timeout_forces_pool_shutdown():
 def test_entrypoint_owns_services_and_preserves_original_application(tmp_path, monkeypatch):
     entry = importlib.import_module("miniapp_screening_native")
     events = []
-    real = services.managed_services
-    monkeypatch.setattr(
-        services,
-        "managed_services",
-        lambda agents, workers: real(agents, workers, _backend=backend(events)),
-    )
+    fake = backend(events)
+    monkeypatch.setattr(execution, "_dragon", lambda: fake)
+    monkeypatch.setattr(execution, "_resolve", lambda task: lambda **kwargs: None)
+    monkeypatch.setattr(services, "_dictionary_factory", lambda: fake.DDict)
     original = entry.shared.Screening
 
     def run(argv, *, definition_factory):

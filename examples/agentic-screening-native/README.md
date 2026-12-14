@@ -9,8 +9,9 @@ The native entrypoint is `miniapp_screening_native.py`; the registry is
 
 Launch Dragon ONCE over the allocation. Inside that runtime, this entrypoint:
 
-1. Creates a shared Dragon dictionary and host-placed simulation request queues.
-2. Starts one allocation-wide ProcessGroup with a simulation pool on each node.
+1. Creates an application-owned shared Dragon dictionary.
+2. Asks AUTONMI to own the native simulation queues and worker pools; RHAPSODY
+   creates one allocation-wide ProcessGroup with a pool on each node.
 3. Builds the native remote-agent configuration and invokes the screening workflow.
 4. Stops simulation workers, destroys queues, then destroys the dictionary.
 
@@ -23,8 +24,10 @@ join timeout escalates through ProcessGroup.stop/close. Workflow/startup excepti
 close the pool before queues/storage are released. SIGKILL or a broken runtime
 can still prevent Python cleanup; cluster/job cleanup remains a site concern.
 
-The `screening_native.services` context manager owns this lifecycle independently
-of the tool/application code. It does not create Slurm allocations, install
+The `screening_native.services` context manager composes application-owned storage
+with `autonmi.native_tasks.native_task_pools`. AUTONMI owns pool lifecycle;
+RHAPSODY owns Dragon queue placement and process creation. The miniapp contains
+no simulation queue server or ProcessGroup deployment code. It does not create Slurm allocations, install
 packages, stage environments or download/deploy model snapshots.
 
 ## Run with managed services (default)
@@ -73,8 +76,9 @@ choices, not measured memory requirements or guaranteed throughput.
 Prepare the environment/model before submission. REPO, ENV_PREFIX and MODEL must
 be accessible at identical paths on every allocated node. Compiler/communication
 modules must already be loaded/exported for that environment. Native execution
-requires Dragon, the compatible GPU stack, and AUTONMI with native_tools plus
-node-local-inference support. This example does not stage/install them.
+requires Dragon, the compatible GPU stack, AUTONMI with native_tools,
+node-local-inference and native_task_pools support, and RHAPSODY with its new
+dragon_tasks module. This example does not stage/install them.
 
 Save this as `run_native.sbatch` outside the source tree:
 
@@ -146,7 +150,9 @@ The directory must contain `native_store_spec` = `dragon-native:<DDict descripto
 and `queue/<execution hostname>` = the node's Dragon simulation queue. The
 application writes benchmark/store configuration under `config`. Use one directory
 per campaign, and keep it/workers alive until agents and admitted tool work settle.
-Worker body: `screening_native.tools.simulation_worker(queue)`.
+Application task: `screening_native.tools.run_native_simulation`. An external
+supervisor can use `autonmi.native_tasks.native_task_pools` to own its queue-serving
+workers; the miniapp no longer implements a queue worker loop.
 
 The API also supports constructing
 `NativeScreening(benchmark, services=NativeServices(directory=descriptor))` directly.
