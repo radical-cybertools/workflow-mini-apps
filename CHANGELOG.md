@@ -4,6 +4,11 @@
 
 ### Added
 
+- Separate `examples/agentic-screening-native` application variant with an explicit
+  service-descriptor API and entrypoint. Reuses screening physics and verification,
+  without environment or worker deployment. Moves the experimental `screening.native`
+  registry to `screening_native.tools`; shared screening defaults remain unchanged.
+
 - **agentic-screening checks its model calls on AUTONMI's remote side.** With AUTONMI's
   remote-side agents (`PopulationConfig.remote`, in no AUTONMI release yet), an engine such as
   Dragon's agents makes the model calls, and the screening's listener on the fleet hears none.

@@ -11,7 +11,8 @@ import asyncio
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, replace
+from contextvars import ContextVar
+from dataclasses import asdict
 from types import SimpleNamespace
 
 from autonmi.store import open_store
@@ -21,12 +22,12 @@ from dragon.ai.inference.llm_proxy import SharedReplyRouter
 from dragon.data.ddict import DDict
 from dragon.native.machine import current
 from flowgentic.tools import TaskTool
+from screening import physics
+from screening.agent import Record, Screening
+from screening.benchmark import Benchmark
+from screening.sim import run_simulation
 
-from . import physics
-from .agent import Record, Screening, _native_agent_id
-from .benchmark import Benchmark
-from .prompts import NUDGE
-from .sim import run_simulation
+_native_agent_id: ContextVar[str | None] = ContextVar("screening_native_agent", default=None)
 
 registry = ToolRegistry()
 _resources = {}
@@ -81,43 +82,6 @@ def restore_record(value):
     return Record(**value)
 
 
-class NativeScreening(Screening):
-    """Use native records while retaining the original rows and verification."""
-
-    directory = None
-
-    def services(self, run_dir, servers=1):
-        return [], []
-
-    def build(self, pop):
-        if self.knobs.think_budget or self.knobs.plan_calls:
-            raise ValueError("Native pilot supports neither thinking-gain nor notebook tools")
-        shared_spec = self.directory["native_store_spec"]
-        if shared_spec.startswith("memory:"):
-            raise ValueError("Native screening requires a shared store, not process-local memory")
-        self.directory["config"] = {"store_spec": shared_spec, "bench": asdict(self.knobs)}
-        shared_store = native_store(shared_spec)
-        agent = super().build(pop)
-
-        def nudge(cid):
-            value = shared_store.get(f"native/record/{cid}", None)
-            if value is not None and value["report"] is not None:
-                return None
-            return NUDGE
-
-        return replace(agent, tools=[], on_task=None, on_call=None, model_kwargs=None, nudge=nudge)
-
-    def rows(self, pop):
-        shared_store = native_store(self.directory["native_store_spec"])
-        for cid in pop.agent_ids:
-            value = shared_store.get(f"native/record/{cid}", None)
-            if value is not None:
-                pop.state["records"][cid] = restore_record(value)
-                if value["report"] is not None:
-                    pop.store.put(f"report/{cid}", value["report"])
-        return super().rows(pop)
-
-
 class Resources:
     def __init__(self, descriptor):
         self.directory = DDict.attach(descriptor)
@@ -137,7 +101,7 @@ class Resources:
                 agent_ids=[cid], state={}, store=self.store, store_spec=self.store_spec, index=0
             )
             definition = Screening(self.bench)
-            tools = definition.build(pop)
+            tools = definition.build(pop, identity=_native_agent_id.get)
             self.agents[cid] = (pop, tools)
         return self.agents[cid]
 
@@ -235,16 +199,13 @@ async def app__report(temperature: float, doping: float, score: float) -> str:
 
 def simulation_worker(queue):
     """Serve simulation requests until STOP, returning errors rather than losing replies."""
-    from . import sim
-
-    sim.open_store = native_store
     while True:
         request = queue.get()
         if request == "STOP":
             return
         kwargs, reply = request
         try:
-            value = run_simulation(**kwargs)
+            value = run_simulation(**kwargs, store=native_store(kwargs["store_spec"]))
         except Exception as exc:
             value = {"error": f"{type(exc).__name__}: {exc}"}
         reply.put(value)

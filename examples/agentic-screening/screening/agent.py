@@ -41,12 +41,11 @@ from __future__ import annotations
 import json
 import re
 import time
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from autonmi.agent import AgentSpec, Check, PopulationContext, ToolAgent
-from flowgentic.host import current_agent as _flowgentic_agent
+from flowgentic.host import current_agent
 from flowgentic.tools import TaskRecord, mcp_tool, task_tool
 from pydantic import BaseModel, Field
 
@@ -64,14 +63,6 @@ from .sim import run_simulation
 from .stub import ScreeningStub, decision_call
 from .tools import Budget, SimulateArgs
 from .verify import overruns, read_reports, verify
-
-_native_agent_id: ContextVar[str | None] = ContextVar("screening_native_agent", default=None)
-
-
-def current_agent():
-    """Resolve identity for either Flowgentic tools or the opt-in native adapter."""
-    return _native_agent_id.get() or _flowgentic_agent()
-
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 
@@ -190,7 +181,9 @@ class Screening:
 
     # --- one population's agent ------------------------------------------------------------------
 
-    def build(self, pop: PopulationContext) -> ToolAgent:
+    def build(self, pop: PopulationContext, *, identity=None) -> ToolAgent:
+        """Build tools with an optional identity provider; default to Flowgentic's context."""
+        current_id = identity or current_agent
         bench = self.knobs
         records = {cid: Record(cid) for cid in pop.agent_ids}
         candidates = {cid: physics.candidate(physics.index_of(cid), bench) for cid in pop.agent_ids}
@@ -239,7 +232,7 @@ class Screening:
 
         async def analyze(result_key: str) -> str:
             """Analyze a simulation's result: its score, whether it has converged, and the next conditions to try."""
-            cid = current_agent()
+            cid = current_id()
             rec = records[cid]
             written = {s[2] for s in rec.sims}
             try:
@@ -291,7 +284,7 @@ class Screening:
 
         async def report(temperature: float, doping: float, score: float) -> str:
             """Report the final answer: the best synthesis temperature, dopant fraction and score found."""
-            cid = current_agent()
+            cid = current_id()
             rec = records[cid]
             c = candidates[cid]
             value = {
@@ -315,7 +308,7 @@ class Screening:
 
         async def note(text: str) -> str:
             """Record a note in your notebook: your plan, or your reflection on a result."""
-            rec = records[current_agent()]
+            rec = records[current_id()]
             rec.notes += 1
             rec.note_k += 1
             out = {"saved": f"note {rec.note_k} of {bench.plan_calls}"}

@@ -462,7 +462,8 @@ def definition(cfg: argparse.Namespace, bench: Benchmark) -> Screening:
     """The agents' definition, from the command line. With `--remote` it reads the remote side
     whatever the rows carry, so a row without AUTONMI's remote-side fields fails the check of the
     model calls instead of passing as a local run's."""
-    return Screening(
+    factory = getattr(cfg, "definition_factory", None) or Screening
+    return factory(
         bench,
         stub_latency_s=cfg.stub_latency,
         stub_kv_tokens=cfg.stub_kv_tokens,
@@ -550,11 +551,14 @@ async def miniapp_workflow(cfg, flow, run_dir: Path, logger, app) -> bool:
         await campaign.close()
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, definition_factory=None) -> int:
+    """Run screening, optionally using an explicitly supplied application factory."""
     logging.basicConfig(
         level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s"
     )
     cfg = parse(argv)
+    if definition_factory is not None:
+        cfg.definition_factory = definition_factory
     if cfg.model == "openai" and not cfg.endpoints_file:
         raise SystemExit("--model openai needs --endpoints-file")
     run_dir = Path(cfg.run_dir or f"runs/screening-{cfg.agents}-{time.strftime('%Y%m%dT%H%M%S')}")

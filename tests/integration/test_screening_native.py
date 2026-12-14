@@ -1,17 +1,24 @@
 """Application-logic parity for the experimental native adapter (no GPU/runtime)."""
 
 import asyncio
+import importlib
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("dragon.ai.agent.tools")
 from autonmi.store import open_store
-from screening import native, physics
+from screening import physics
 from screening.benchmark import Benchmark
 from screening.sim import run_simulation
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples/agentic-screening-native"))
+native = importlib.import_module("screening_native.tools")
+variant = importlib.import_module("screening_native")
 
 
 def test_native_store_uses_a_thread_local_ddict_client(monkeypatch):
@@ -38,14 +45,12 @@ def test_native_store_uses_a_thread_local_ddict_client(monkeypatch):
 def test_native_rows_import_records_and_reports_from_a_distinct_store(monkeypatch):
     shared = open_store("memory:native-shared-regression")
     campaign = open_store("memory:native-campaign-regression")
-    original_open = native.open_store
-    monkeypatch.setattr(
-        native,
-        "open_store",
-        lambda spec: shared if spec == "radex:shared-test" else original_open(spec),
+    directory = {"native_store_spec": "dragon-native:shared-test"}
+    monkeypatch.setattr(native.DDict, "attach", lambda descriptor: directory)
+    monkeypatch.setattr(native, "native_store", lambda spec: shared)
+    definition = variant.NativeScreening(
+        Benchmark(agents=1), services=variant.NativeServices("descriptor")
     )
-    definition = native.NativeScreening(Benchmark(agents=1))
-    definition.directory = {"native_store_spec": "radex:shared-test"}
     pop = SimpleNamespace(
         agent_ids=["mat-000000"],
         state={},
@@ -63,9 +68,9 @@ def test_native_rows_import_records_and_reports_from_a_distinct_store(monkeypatc
     rows = definition.rows(pop)
     assert rows[0]["finished"] and rows[0]["simulations"] == 1
     assert campaign.get("report/mat-000000") == rec.report
-    assert definition.directory["config"]["store_spec"] == "radex:shared-test"
-    definition.directory = {"native_store_spec": "memory:unsafe"}
-    with pytest.raises(ValueError, match="shared store"):
+    assert definition.directory["config"]["store_spec"] == "dragon-native:shared-test"
+    directory["native_store_spec"] = "memory:unsafe"
+    with pytest.raises(ValueError, match="shared dragon-native"):
         definition.build(pop)
 
 

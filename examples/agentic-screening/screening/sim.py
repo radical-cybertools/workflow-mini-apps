@@ -50,8 +50,16 @@ def _kernel(seconds: float, bench: Benchmark) -> int:
 
 
 def run_simulation(
-    store_spec: str, key: str, index: int, temperature: float, doping: float, bench: Benchmark
+    store_spec: str,
+    key: str,
+    index: int,
+    temperature: float,
+    doping: float,
+    bench: Benchmark,
+    *,
+    store=None,
 ) -> dict:
+    """Compute and store a simulation; use the explicit store when a caller supplies one."""
     t_start = time.time()
     c = physics.candidate(index, bench)
     seconds = physics.sim_seconds(c, temperature, doping, bench)
@@ -69,7 +77,7 @@ def run_simulation(
     tensor = np.asarray(
         physics.spectrum(c, temperature, doping, bench.sim_out_elems), dtype=np.float64
     )
-    store = open_store(store_spec)
+    store = store if store is not None else open_store(store_spec)
     t = time.perf_counter()
     store.put_tensor(key, tensor)
     put_s = time.perf_counter() - t

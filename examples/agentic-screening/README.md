@@ -8,6 +8,11 @@ A synthetic materials-screening campaign. One agent per candidate material. It:
 
 The physics is seeded, so every candidate's best is known and the run verifies itself.
 
+For the explicit native-tool alternative, see
+[agentic-screening-native](../agentic-screening-native/README.md). It shares this
+workload and verification but bypasses MCP and AsyncFlow simulation-task dispatch.
+This entrypoint retains the original behavior by default.
+
 The agents run in populations. Each population is a node of the mini-app's AsyncFlow graph, with
 an AsyncFlow engine of its own for its simulations. The run's `MiniApp` assembles and verifies the
 whole run:
