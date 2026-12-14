@@ -167,6 +167,8 @@ class NoDragon(importlib.abc.MetaPathFinder):
             raise ModuleNotFoundError("Dragon unavailable for isolation test")
 sys.meta_path.insert(0,NoDragon())
 from screening_native import NativeServices
+from screening_native.services import managed_services
+assert callable(managed_services)
 assert NativeServices("descriptor").directory == "descriptor"
 assert "screening_native.tools" not in sys.modules
 """

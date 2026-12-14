@@ -1,145 +1,82 @@
 # Native-tool screening variant
 
-This is a separate, opt-in application variant of
-[agentic-screening](../agentic-screening/README.md). The original MCP/ToolBridge
-entrypoint remains `../agentic-screening/miniapp_screening.py`. This variant's
-entrypoint is `miniapp_screening_native.py`; its registry is
+This opt-in variant reuses [agentic-screening](../agentic-screening/README.md)'s
+workload and verification. The original MCP/ToolBridge entrypoint is unchanged.
+The native entrypoint is `miniapp_screening_native.py`; the registry is
 `screening_native.tools:registry`.
 
-## What is shared, and what differs
+## One Dragon runtime, application-owned services
 
-Both variants reuse the same Benchmark, seeded physics, prompts, simulation
-computation, analysis/report/receipt logic, Record schema, rows, ranking and
-verification. The common application exposes only three backwards-compatible hooks:
-an identity provider for tool closures, an explicitly supplied simulation store,
-and an application-definition factory for the launcher. Defaults preserve the
-original application. There is no native identity shim or Dragon import in the
-original application, and no monkeypatch of its Screening class or store opener.
+Launch Dragon ONCE over the allocation. Inside that runtime, this entrypoint:
 
-The native variant owns its registry, native agent context, queue submission,
-thread-local Dragon dictionary clients and record import. It emulates the
-reference lookup's deterministic data/latency locally instead of contacting MCP.
-Simulation results update the shared application Record via its original completion
-callback; native records/reports are imported into the campaign store before the
-original checks run.
+1. Creates a shared Dragon dictionary and host-placed simulation request queues.
+2. Starts one allocation-wide ProcessGroup with a simulation pool on each node.
+3. Builds the native remote-agent configuration and invokes the screening workflow.
+4. Stops simulation workers, destroys queues, then destroys the dictionary.
 
-This is NOT full AsyncFlow task conformance. Native simulations bypass AsyncFlow
-admission, cancellation, retry/deduplication and task telemetry. Admitted work can
-outlive a cancelled agent wait. Generic task counters do not count these native
-simulations; application rows do. Keep strict diagnostics intact and distinguish
-agent/report validity from conformance. Native function-derived tool descriptions
-and schemas can differ from MCP discovery. Notebook and thinking-gain configurations
-are currently rejected.
+AUTONMI starts/stops the inference pipelines and distributed Batch in that SAME
+runtime. Creating dictionaries, ProcessGroups and Batch does not create another
+Dragon runtime. There is no nested Dragon launch or per-node `dragon -s`.
 
-## Application API
+Normal shutdown first sends STOP messages and waits a bounded time. A graceful
+join timeout escalates through ProcessGroup.stop/close. Workflow/startup exceptions
+close the pool before queues/storage are released. SIGKILL or a broken runtime
+can still prevent Python cleanup; cluster/job cleanup remains a site concern.
 
-With both sibling example directories on PYTHONPATH:
+The `screening_native.services` context manager owns this lifecycle independently
+of the tool/application code. It does not create Slurm allocations, install
+packages, stage environments or download/deploy model snapshots.
 
-```python
-from screening.benchmark import Benchmark
-from screening_native import NativeScreening, NativeServices
+## Run with managed services (default)
 
-application = NativeScreening(
-    Benchmark(agents=1024, report_receipt=True),
-    services=NativeServices(directory="<serialized live Dragon directory>"),
-    remote=True,
-)
-```
-
-The service descriptor belongs to this application instance, not a class global.
-Construction and importing `screening_native` do not require Dragon or deploy
-anything. Execution of native tools does require Dragon and AUTONMI's opt-in
-native_tools support. Pass `application` to the normal AUTONMI Campaign API.
-
-## External service contract
-
-An external launcher/supervisor must already have deployed:
-
-- The Dragon runtime and inference pipelines.
-- Native simulation-worker processes and their queues.
-- A shared Dragon directory dictionary, with `native_store_spec` set to
-  `dragon-native:<serialized DDict descriptor>`, and `queue/<execution hostname>`
-  entries containing the corresponding Dragon queue objects.
-
-The application writes its benchmark/store configuration under `config` in that
-directory during build. Use a separate directory per campaign: sharing one across
-different campaigns would overwrite this configuration. The directory may also
-back the native store, whose data uses a private `screening-store/` prefix. Clients
-attach per calling thread. Process-local `memory:` stores are refused for native
-execution; they cannot communicate between the agent and campaign processes.
-
-The supervisor owns service sizing, placement and lifetime. Start services before
-the application, and stop them only after the agents and admitted tool work have
-settled. `screening_native.tools.simulation_worker(queue)` is the worker body,
-not a deployer. It uses the shared simulation function with an explicit store;
-it does not replace module globals. Pools must be shared, not created per agent.
-This variant neither chooses a node count nor enforces a workers-per-node budget.
-
-The AUTONMI remote configuration must specify:
-
-```json
-{
-  "engine": "dragon-batch",
-  "native_tools": "screening_native.tools:registry",
-  "native_tool_context": {"directory": "<same serialized directory>"}
-}
-```
-
-These are only the relevant fields: supply the normal inference pipelines, pipeline
-selection and Batch settings too. `dragon` is also supported. No ToolBridge is
-created for these tools. Each execution node must be able to import BOTH the shared
-screening package and the native variant package.
-
-## Separate entrypoint
-
-Have the external launcher write `native-services.json` with:
-
-```json
-{"directory": "<serialized live Dragon directory>"}
-```
-
-Then, inside the already-prepared runtime/environment, invoke from the repository:
+Inside an already-prepared allocation, from the repository root:
 
 ```bash
 export PYTHONPATH="$PWD/examples/agentic-screening:$PWD/examples/agentic-screening-native${PYTHONPATH:+:$PYTHONPATH}"
-python examples/agentic-screening-native/miniapp_screening_native.py \
-  --native-services native-services.json --remote remote.json \
-  --agents 1024 --populations 8 --workers 24 --no-burn --report-receipt \
-  --run-dir runs/native-screening
+python -m dragon python examples/agentic-screening-native/miniapp_screening_native.py \
+  --model /path/to/Muse-Glimmer-30B \
+  --agents-per-node 512 --sim-workers-per-node 96 \
+  --no-burn --report-receipt --run-dir runs/native-screening
 ```
 
-The CLI refuses a different registry, non-Dragon engine, or a mismatch between the
-service descriptor and native_tool_context. Other options use the shared launcher;
-`--agents` here is the TOTAL campaign count, not agents/node. `--workers` configures
-the original population engines; it does not deploy/resize the external native pool.
+`--run-dir` must be new or empty. The live directory descriptor and generated
+remote configuration are written there as `native-services.json` and
+`native-remote.json`. They are runtime capabilities, not reusable deployment
+artifacts; do not copy them into another job.
 
-`python miniapp_screening_native.py --help` describes the variant's required flags.
-Use `python ../agentic-screening/miniapp_screening.py --help` for shared workload
-options. No Slurm/environment creation, model deployment or node-by-node setup
-scripts are part of this variant.
+Managed-mode settings:
+
+| Option | Default | Meaning |
+|---|---:|---|
+| `--agents-per-node` | 512 | Total requested agents divided by runtime node count |
+| `--sim-workers-per-node` | 96 | Native simulation processes on each node, shared by populations |
+| `--populations-per-node` | 4 | Logical population count per node |
+| `--gpus-per-node` | 8 | GPUs used by each node's inference pipeline |
+| `--engine` | dragon-batch | Agent backend; dragon is also supported |
+| `--model` | required | Same readable Muse snapshot path on every node |
+
+The managed entrypoint controls total `--agents`, `--populations`, `--workers`
+and the local campaign runtime mode; do not pass these shared flags in managed
+mode. The simulation-worker budget must divide evenly across populations. Existing
+population engines are initialized but native simulations use the dedicated
+ProcessGroup, not those engines. Agent placement need not be perfectly balanced.
+Default Dragon concurrent-turn limits are unchanged by this entrypoint.
+
+One inference pipeline per node is configured with host-local queues, 32768-token
+context, 4096 output-token limit and GPU memory fraction 0.9. Template options use
+Muse's reasoning_strength=low. The native store reserves 128 KiB per requested
+agent, rounded up to GiB with at least 1 GiB/node. These are configuration/budget
+choices, not measured memory requirements or guaranteed throughput.
 
 ## Slurm batch example
 
-The example below is a minimal external supervisor in a batch script, not a
-new deployment dependency of the miniapp. It runs two nodes with 512 agents/node,
-four populations/node, eight GPUs/node, and 96 simulation processes/node. The
-model/template options shown are for Muse Glimmer. Change the Slurm resources and
-model options to match your site and model. Supply an environment containing Dragon,
-the compatible GPU stack, and AUTONMI with native_tools and node-local-inference
-support. This does not install packages, download weights or stage an environment.
+Prepare the environment/model before submission. REPO, ENV_PREFIX and MODEL must
+be accessible at identical paths on every allocated node. Compiler/communication
+modules must already be loaded/exported for that environment. Native execution
+requires Dragon, the compatible GPU stack, and AUTONMI with native_tools plus
+node-local-inference support. This example does not stage/install them.
 
-Prerequisites on EVERY allocated node:
-
-- REPO names the same readable workflow-mini-apps checkout, containing both examples.
-- ENV_PREFIX names the same usable environment path (shared, or previously staged
-  node-locally at an identical path).
-- MODEL names the same accessible local model snapshot.
-- Required compiler/communication modules and network configuration are already
-  loaded in the submission environment and exported into the job.
-
-Save the following as `run_native.sbatch` outside the source tree. OUTPUT_DIR must
-be on a shared filesystem so the generated supervisor and results are visible.
-For production, staging/logging optimizations belong in this supervisor layer.
+Save this as `run_native.sbatch` outside the source tree:
 
 ```bash
 #!/usr/bin/env bash
@@ -153,106 +90,23 @@ For production, staging/logging optimizations belong in this supervisor layer.
 #SBATCH --time=01:00:00
 set -euo pipefail
 : "${REPO:?Set the workflow-mini-apps checkout}"
-: "${ENV_PREFIX:?Set the prepared Python environment path}"
-: "${MODEL:?Set the model snapshot path}"
-: "${OUTPUT_DIR:?Set a NEW shared results directory}"
-[[ ! -e $OUTPUT_DIR ]] || { echo "Refusing to reuse $OUTPUT_DIR" >&2; exit 2; }
-mkdir -p "$OUTPUT_DIR"
-export OUTPUT_DIR REPO MODEL
+: "${ENV_PREFIX:?Set the prepared environment path}"
+: "${MODEL:?Set the Muse snapshot path}"
+: "${OUTPUT_DIR:?Set a NEW results directory}"
 export PATH="$ENV_PREFIX/bin:$PATH"
 export PYTHONPATH="$REPO/examples/agentic-screening:$REPO/examples/agentic-screening-native${PYTHONPATH:+:$PYTHONPATH}"
-export AGENTS_PER_NODE=${AGENTS_PER_NODE:-512}
-export SIM_WORKERS_PER_NODE=${SIM_WORKERS_PER_NODE:-96}
 export TRITON_CACHE_DIR=/tmp/$USER/$SLURM_JOB_ID/triton
-# Create this path on every node, not only the batch host.
 srun --nodes="$SLURM_JOB_NUM_NODES" --ntasks="$SLURM_JOB_NUM_NODES" \
   --ntasks-per-node=1 --overlap bash -ec 'mkdir -p "$TRITON_CACHE_DIR"'
 
-cat > "$OUTPUT_DIR/supervise.py" <<'PY'
-import json
-import math
-import os
-from pathlib import Path
-
-from dragon.data.ddict import DDict
-from dragon.infrastructure.policy import Policy
-from dragon.native.machine import Node, System
-from dragon.native.process import ProcessTemplate
-from dragon.native.process_group import ProcessGroup
-from dragon.native.queue import Queue
-from miniapp_screening_native import main
-from screening_native.tools import simulation_worker
-
-out = Path(os.environ['OUTPUT_DIR'])
-hosts = [Node(uid).hostname for uid in System().nodes]
-agents = int(os.environ['AGENTS_PER_NODE'])
-workers = int(os.environ['SIM_WORKERS_PER_NODE'])
-if agents < 1 or workers < 1:
-    raise ValueError('Agent and worker counts must be positive')
-# Capacity budget, not measured per-agent consumption.
-size = len(hosts) * max(1, math.ceil(agents / 8192)) * 1024**3
-directory = DDict(1, len(hosts), size)
-directory['native_store_spec'] = 'dragon-native:' + directory.serialize()
-pools, queues = [], []
-try:
-    for host in hosts:
-        policy = Policy(placement=Policy.Placement.HOST_NAME, host_name=host)
-        queue = Queue(policy=policy)
-        queues.append(queue)
-        directory['queue/' + host] = queue
-        pool = ProcessGroup()
-        pools.append(pool)
-        pool.add_process(nproc=workers, template=ProcessTemplate(
-            target=simulation_worker, args=(queue,), policy=policy))
-        pool.init()
-        pool.start()
-
-    services = {'directory': directory.serialize()}
-    remote = {
-        'engine': 'dragon-batch',
-        'native_tools': 'screening_native.tools:registry',
-        'native_tool_context': services,
-        'node_local_inference': True,
-        'pipelines': [{
-            'name': f'model-{i}',
-            'model': {'model_name': os.environ['MODEL'], 'max_tokens': 4096,
-                      'max_model_len': 32768, 'gpu_memory_utilization': 0.9},
-            'hardware': {'num_nodes': 1, 'num_gpus': 8, 'node_offset': i},
-            'chat_template_kwargs': {'reasoning_strength': 'low'},
-        } for i in range(len(hosts))],
-        'pipeline': [f'model-{i}' for i in range(len(hosts)) for _ in range(4)],
-        'batch': {'num_nodes': len(hosts), 'workers_per_node': 8,
-                  'io_bound_slots_per_node': agents + 64},
-        'turn_timeout_s': 900,
-    }
-    service_file, remote_file = out/'native-services.json', out/'remote.json'
-    service_file.write_text(json.dumps(services))
-    remote_file.write_text(json.dumps(remote))
-    # These descriptors are live capabilities for THIS runtime, not reusable artifacts.
-    raise SystemExit(main([
-        '--native-services', str(service_file), '--remote', str(remote_file),
-        '--agents', str(agents * len(hosts)), '--populations', str(4 * len(hosts)),
-        '--workers', '24', '--no-burn', '--report-receipt',
-        '--stagger-batch', '128', '--stagger-interval', '0',
-        '--timeout', '2700', '--run-dir', str(out/'campaign'),
-    ]))
-finally:
-    for queue in queues:
-        for _ in range(workers):
-            queue.put('STOP')
-    for pool in pools:
-        pool.join(timeout=30)
-        pool.close()
-    for queue in queues:
-        queue.destroy()
-    directory.destroy()
-PY
-
-# One Dragon runtime spans the allocation; do NOT launch one per Slurm task.
-python -m dragon python "$OUTPUT_DIR/supervise.py"
+# Exactly one allocation-wide Dragon launch. The miniapp owns application services.
+python -m dragon python \
+  "$REPO/examples/agentic-screening-native/miniapp_screening_native.py" \
+  --model "$MODEL" --agents-per-node 512 --sim-workers-per-node 96 \
+  --no-burn --report-receipt --timeout 2700 --run-dir "$OUTPUT_DIR"
 ```
 
-Submit from a login node after preparing the environment/modules:
+Submit on the login node after preparing modules/environment:
 
 ```bash
 export PROJECT=your_project_account
@@ -261,33 +115,79 @@ export ENV_PREFIX=/path/to/prepared/environment
 export MODEL=/path/to/Muse-Glimmer-30B
 export OUTPUT_DIR=/shared/scratch/$USER/native-${RANDOM}
 sbatch --export=ALL --account="$PROJECT" run_native.sbatch
-# If needed, add --reservation="$RESERVATION" to sbatch.
+# Add --reservation="$RESERVATION" if required by the site.
 ```
 
-The supervisor creates only application services. AUTONMI starts/stops the
-inference pipelines described by remote.json; the miniapp itself consumes the
-existing simulation queues/store and deploys neither. The supervisor must remain
-alive for the entire campaign. Do not copy native-services.json into another job:
-it references a dictionary owned by this runtime.
+Adjust Slurm resources and leave room for model startup/shutdown inside its time
+limit. The script is syntax checked, not a new GPU performance validation. The
+miniapp preserves strict check/exit behavior: high report validity can still exit
+nonzero for workflow conformance, including the native/AsyncFlow accounting mismatch.
+The sweep's separate 95% acceptance policy is not applied by this entrypoint.
 
-The workload's strict checks can return a nonzero exit even with high report
-validity, including the expected native/AsyncFlow task-accounting mismatch. This
-example preserves that exit code and does not apply the sweep's separate 95%
-acceptance policy. Its timeout/resource values are illustrative; leave room for
-model startup and shutdown inside the Slurm limit. Cleanup on process failure,
-health checks, robust staging and scaling policies remain supervisor concerns.
-The script is a syntax-checked example, not a newly GPU-validated scaling recipe.
+## External services (advanced, retained)
 
-## Tests and migration
+A supervisor can still own the services instead. Supply BOTH --native-services
+and --remote, omit --model, and pass total --agents/--populations as shared options:
 
-Integration tests cover native tool results and record import, distinct stores,
-instance-specific descriptors, explicit factory selection, a simulation store
-injection without global mutation, and importing the definition without Dragon.
-GPU performance and deployment tests remain external responsibilities.
+```bash
+python examples/agentic-screening-native/miniapp_screening_native.py \
+  --native-services native-services.json --remote remote.json \
+  --agents 1024 --populations 8 --workers 24 --no-burn --report-receipt \
+  --run-dir runs/native-external
+```
 
-The old experimental `screening.native` module was moved here. Update source-based
-launchers to import `NativeScreening` from `screening_native`, supply NativeServices
-explicitly, and use the new registry reference. Do not assign `Screening` or
-`NativeScreening.directory` globally. Existing deployed archives/payloads retain
-their old code and are not changed by this source refactor. Rebuild them separately
-if adopting the new variant; do not hot-swap a running job's application code.
+native-services.json contains `{"directory": "<serialized live DDict>"}`. The
+remote configuration must name a Dragon backend, registry
+`screening_native.tools:registry`, and the same descriptor under
+`native_tool_context.directory`. Add the usual pipeline/Batch configuration.
+The entrypoint validates the match and does not create/destroy external services.
+
+The directory must contain `native_store_spec` = `dragon-native:<DDict descriptor>`
+and `queue/<execution hostname>` = the node's Dragon simulation queue. The
+application writes benchmark/store configuration under `config`. Use one directory
+per campaign, and keep it/workers alive until agents and admitted tool work settle.
+Worker body: `screening_native.tools.simulation_worker(queue)`.
+
+The API also supports constructing
+`NativeScreening(benchmark, services=NativeServices(directory=descriptor))` directly.
+Descriptors are instance-owned; do not assign class globals. Importing the definition
+or lifecycle module does not require Dragon until services/tools are actually used.
+
+## Shared logic and limitations
+
+Both variants reuse Benchmark, seeded physics, prompts, simulation computation,
+analysis/report/receipt logic, Record schema, rows, ranking and verification.
+Backwards-compatible hooks supply identity, simulation store and application factory.
+No shared Screening class or store opener is monkeypatched. Native stores use
+thread-local Dragon dictionary clients; process-local memory stores cannot connect
+remote agents to the campaign and are refused. Reports/records are imported into
+the original campaign verification path.
+
+Lookup emulates deterministic MCP data/latency locally. Simulations bypass AsyncFlow
+admission, cancellation, retry/deduplication and task telemetry. Admitted work can
+outlive a cancelled agent wait. Generic task counters do not count native
+simulations; application rows do. Keep strict diagnostics intact: report validity
+is not workflow conformance. Native function-derived schemas/descriptions may
+differ from MCP discovery. Notebook and thinking-gain settings are rejected.
+
+## Validation
+
+Tests cover both entrypoint modes, per-node sizing, one shared ProcessGroup,
+host placement, reverse-order cleanup, startup/workflow exceptions and forced
+shutdown after a graceful timeout. The original screening regression tests remain
+applicable. New lifecycle tests use fake service objects, not a live runtime.
+
+For real native-service validation in a prepared allocation, with both example
+directories on PYTHONPATH, run:
+
+```bash
+python -m dragon python tests/integration/dragon_screening_services.py report.json
+```
+
+This helper submits one real simulation per allocation node, reads its tensor
+from the shared store, and exits only after managed cleanup. It needs no model
+or GPU inference. Run it under a valid site allocation/reservation; a successful
+CPU test suite is not a substitute for this runtime test.
+
+Existing deployed archives/payloads retain their old code. Rebuild them separately
+if adopting this entrypoint; do not hot-swap a running job's application code.

@@ -4,6 +4,11 @@
 
 ### Added
 
+- Native screening now owns shared storage and host-local simulation pools by
+  default inside the existing Dragon runtime. Adds per-node workload options;
+  retains externally managed service descriptors as an advanced mode. The Slurm
+  example invokes one allocation-wide Dragon runtime without a separate supervisor.
+
 - Separate `examples/agentic-screening-native` application variant with an explicit
   service-descriptor API and entrypoint. Reuses screening physics and verification,
   without environment or worker deployment. Moves the experimental `screening.native`
