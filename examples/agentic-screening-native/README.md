@@ -5,32 +5,42 @@ workload and verification. The original MCP/ToolBridge entrypoint is unchanged.
 The native entrypoint is `miniapp_screening_native.py`; the registry is
 `screening_native.tools:registry`.
 
-## One Dragon runtime, application-owned services
+## Ownership at a glance
 
-Launch Dragon ONCE over the allocation. Inside that runtime, this entrypoint:
+**One Dragon runtime spans the whole allocation. AUTONMI manages execution
+services through RHAPSODY, but the miniapp still owns its shared result storage
+and composes the overall lifecycle.**
 
-1. Creates an application-owned shared Dragon dictionary.
-2. Asks AUTONMI to own the native simulation queues and worker pools; RHAPSODY
-   creates one allocation-wide ProcessGroup with a pool on each node.
-3. Builds the native remote-agent configuration and invokes the screening workflow.
-4. Stops simulation workers, destroys queues, then destroys the dictionary.
+| Resource | Lifecycle owner | Execution/implementation |
+|---|---|---|
+| Inference pipelines and input queues | AUTONMI campaign | RHAPSODY → Dragon |
+| Agent backend and distributed Batch | AUTONMI campaign | RHAPSODY → Dragon |
+| Simulation queues and worker pools | AUTONMI task-pool context, entered by the miniapp | RHAPSODY → Dragon |
+| Shared native-tool storage | Miniapp | Direct Dragon dictionary |
+| Tools, physics, records and validation | Miniapp | Application code |
 
-AUTONMI starts/stops the inference pipelines and distributed Batch in that SAME
-runtime. Creating dictionaries, ProcessGroups and Batch does not create another
-Dragon runtime. There is no nested Dragon launch or per-node `dragon -s`.
+The default entrypoint performs this sequence:
 
-Normal shutdown first sends STOP messages and waits a bounded time. A graceful
-join timeout escalates through ProcessGroup.stop/close. Workflow/startup exceptions
-close the pool before queues/storage are released. SIGKILL or a broken runtime
-can still prevent Python cleanup; cluster/job cleanup remains a site concern.
+```text
+Create application storage
+  → enter AUTONMI's native task-pool context
+    → run the AUTONMI campaign and validate reports
+  → exit the task-pool context (stop workers and destroy queues)
+Destroy application storage
+```
 
-The `screening_native.services` context manager composes application-owned storage
-with `autonmi.native_tasks.native_task_pools`. AUTONMI owns pool lifecycle;
-RHAPSODY owns Dragon queue placement and process creation. The miniapp contains
-no simulation queue server or ProcessGroup deployment code. It does not create Slurm allocations, install
-packages, stage environments or download/deploy model snapshots.
+Simulation pools are **not yet registered with Campaign.start_services() /
+stop_services()**. Storage is **not yet managed through AUTONMI/RHAPSODY**.
+The entrypoint brings these pieces together; it is not a unified campaign-service
+manager. The application contains no simulation queue server or ProcessGroup
+creation code.
 
-## Run with managed services (default)
+Launch Dragon once, not once per node. Dictionaries, pools, inference and Batch
+all live inside that runtime. Slurm allocation, environment staging and model
+snapshot preparation remain outside the miniapp. Normal cleanup is bounded;
+SIGKILL or a broken runtime can still require site/job cleanup.
+
+## Run (default)
 
 Inside an already-prepared allocation, from the repository root:
 
@@ -47,7 +57,7 @@ remote configuration are written there as `native-services.json` and
 `native-remote.json`. They are runtime capabilities, not reusable deployment
 artifacts; do not copy them into another job.
 
-Managed-mode settings:
+Default-mode settings:
 
 | Option | Default | Meaning |
 |---|---:|---|
@@ -103,7 +113,7 @@ export TRITON_CACHE_DIR=/tmp/$USER/$SLURM_JOB_ID/triton
 srun --nodes="$SLURM_JOB_NUM_NODES" --ntasks="$SLURM_JOB_NUM_NODES" \
   --ntasks-per-node=1 --overlap bash -ec 'mkdir -p "$TRITON_CACHE_DIR"'
 
-# Exactly one allocation-wide Dragon launch. The miniapp owns application services.
+# One Dragon runtime; the entrypoint composes storage and AUTONMI execution services.
 python -m dragon python \
   "$REPO/examples/agentic-screening-native/miniapp_screening_native.py" \
   --model "$MODEL" --agents-per-node 512 --sim-workers-per-node 96 \
@@ -159,22 +169,21 @@ The API also supports constructing
 Descriptors are instance-owned; do not assign class globals. Importing the definition
 or lifecycle module does not require Dragon until services/tools are actually used.
 
-## Shared logic and limitations
+## What this variant changes
 
-Both variants reuse Benchmark, seeded physics, prompts, simulation computation,
-analysis/report/receipt logic, Record schema, rows, ranking and verification.
-Backwards-compatible hooks supply identity, simulation store and application factory.
-No shared Screening class or store opener is monkeypatched. Native stores use
-thread-local Dragon dictionary clients; process-local memory stores cannot connect
-remote agents to the campaign and are refused. Reports/records are imported into
-the original campaign verification path.
-
-Lookup emulates deterministic MCP data/latency locally. Simulations bypass AsyncFlow
-admission, cancellation, retry/deduplication and task telemetry. Admitted work can
-outlive a cancelled agent wait. Generic task counters do not count native
-simulations; application rows do. Keep strict diagnostics intact: report validity
-is not workflow conformance. Native function-derived schemas/descriptions may
-differ from MCP discovery. Notebook and thinking-gain settings are rejected.
+- Reuses the original benchmark, physics, prompts, simulation computation and
+  report verification. It does not monkeypatch the original Screening class.
+- Runs tools locally in agent processes. Lookup emulates MCP data/latency; it does
+  not exercise the MCP protocol. Tool schemas/descriptions can differ from MCP.
+- Sends simulations directly to AUTONMI-owned native pools, not as individual
+  Batch/AsyncFlow tasks. This does **not** provide AsyncFlow admission, task
+  accounting, cancellation, retry or deduplication semantics. Admitted work can
+  outlive a cancelled agent wait.
+- Imports native records/reports from shared storage into campaign validation.
+  Count native simulations from application rows, not generic task counters.
+  Report validity is not workflow conformance; strict diagnostics remain intact.
+- Requires shared native storage, not a process-local memory store. Notebook and
+  thinking-gain configurations are currently unsupported.
 
 ## Validation
 
