@@ -689,8 +689,57 @@ class TestRun:
             return flow, result
 
         flow, result = run(go())
-        assert result == {"completed": 0, "failed": 3, "trainings": 0}
+        assert result["completed"] == 0 and result["failed"] == 3
+        assert result["trainings"] == 0 and result["retries"] == 6  # 2 re-runs each
         assert flow.count("training") == 0 and flow.count("simulation") == 9
+
+
+# ------------------------------------------------------------------------ the report
+class TestReport:
+    def test_counts_kills_seeding_and_requeues(self, tmp_path):
+        async def go():
+            flow = FakeFlow()
+            flow.hold = {2}  # running when the first training starts
+            cfg = make_cfg(total_num_sim=3, max_total_sims=5, free_resources_for_train=True)
+            r = make_replica(tmp_path, cfg, flow)
+            # prediction kills sim 2's re-run, which is still running
+            flow.effects["prediction"] = lambda: r.prediction_file.write_text("{}\n")
+            return await r.run()
+
+        result = run(go())
+        assert result["seeded"] == 2  # max_total_sims 5 - 3 at the start
+        assert result["requeued"] == 1  # sim 2, cancelled to free a slot
+        assert result["completed"] == result["finished"] + result["killed"]
+
+    def test_report_table(self, tmp_path):
+        cfg = make_cfg()
+        cfg["outputs"] = {"dir": str(tmp_path / "out")}
+        one = {"completed": 22, "finished": 15, "killed": 7, "failed": 0, "seeded": 12,
+               "retries": 1, "requeued": 1, "trainings": 6}
+        report = ddsim.format_report({"min1": one, "min2": dict(one, failed=2)}, cfg)
+        lines = report.splitlines()
+        assert "DDSim run report" in lines
+        header = next(line for line in lines if line.startswith("campaign"))
+        assert header.split() == ["campaign", "sims", "ran", "to", "end", "killed", "failed",
+                                  "seeded", "retries", "requeued", "trainings"]
+        total = next(line for line in lines if line.startswith("total"))
+        assert total.split() == ["total", "44", "30", "14", "2", "24", "2", "2", "12"]
+        assert "result: 2 sim(s) failed on every attempt" in lines
+        assert "outputs: deleted at the end (outputs.keep: false); telemetry: ./telemetry" in lines
+        cfg["outputs"]["keep"] = True
+        assert f"kept in {tmp_path / 'out'}" in ddsim.format_report({"min1": one}, cfg)
+        assert "result: OK" in ddsim.format_report({"min1": one}, cfg)
+
+    def test_the_run_prints_it(self, tmp_path, capsys):
+        async def go():
+            cfg = make_cfg(num_replicas=2, total_num_sim=2, max_total_sims=2)
+            cfg["outputs"] = {"dir": str(tmp_path / "out")}
+            await ddsim.miniapp_workflow(cfg, FakeFlow(), logging.getLogger("t"))
+
+        run(go())
+        out = capsys.readouterr().out  # printed, not logged: Dragon shows stdout
+        assert "DDSim run report" in out and "min1" in out and "min2" in out
+        assert "result: OK" in out
 
 
 # ------------------------------------------------------------------------ the config

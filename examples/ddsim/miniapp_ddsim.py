@@ -118,6 +118,42 @@ def remove_outputs(cfg):
     except OSError:
         pass
 
+REPORT_COLUMNS = (
+    ("sims", "completed"), ("ran to end", "finished"), ("killed", "killed"),
+    ("failed", "failed"), ("seeded", "seeded"), ("retries", "retries"),
+    ("requeued", "requeued"), ("trainings", "trainings"),
+)
+
+def format_report(results, cfg):
+    """The end-of-run report, printed (not logged): Dragon does not show the
+    script's log lines, only its standard output.
+
+    results: {campaign name: Replica.run() result}.  "killed": cancelled by
+    prediction; "requeued": cancelled to free slots for training, run again.
+    """
+    header = ["campaign"] + [title for title, _ in REPORT_COLUMNS]
+    rows = [[name] + [str(r[key]) for _, key in REPORT_COLUMNS] for name, r in results.items()]
+    rows.append(
+        ["total"] + [str(sum(r[key] for r in results.values())) for _, key in REPORT_COLUMNS]
+    )
+    widths = [max(len(row[i]) for row in [header] + rows) for i in range(len(header))]
+
+    def line(row):
+        return "  ".join(cell.rjust(w) if i else cell.ljust(w)
+                         for i, (cell, w) in enumerate(zip(row, widths)))
+
+    failed = sum(r["failed"] for r in results.values())
+    outputs = (f"kept in {output_dir(cfg)}" if (cfg.get("outputs") or {}).get("keep")
+               else "deleted at the end (outputs.keep: false)")
+    return "\n".join([
+        "",
+        "DDSim run report",
+        line(header),
+        *(line(row) for row in rows),
+        f"result: {'OK' if not failed else f'{failed} sim(s) failed on every attempt'}",
+        f"outputs: {outputs}; telemetry: ./telemetry",
+    ])
+
 class SteeringTaskError(RuntimeError):
     """A training, selection or prediction task failed on every attempt."""
 
@@ -175,6 +211,9 @@ class Replica:
         self.max_retries = int(camp.get("max_retries", 2))
         self.free_resources_for_train = bool(camp.get("free_resources_for_train", True))
         self.total_num_sim = int(camp.get("total_num_sim", 25))
+        self.initial_num_sim = self.total_num_sim  # the rest are seeded by selection
+        self.n_retries = 0  # re-runs of failed sims
+        self.n_resource_requeues = 0  # sims cancelled to free slots for training
         self.sims_per_selection = int(camp.get("sims_per_selection", 2))
         self.max_total_sims = int(camp.get("max_total_sims", self.total_num_sim * 3))
         self.prediction_threshold = float(camp.get("prediction_threshold", 0.5))
@@ -360,6 +399,7 @@ class Replica:
                 self.completed_sims.add(sim_idx)
             elif not self.shutting_down.is_set():  # at shutdown every sim is cancelled
                 self.logger.info(f"{self.name}: sim {sim_idx} cancelled for resources, re-queuing")
+                self.n_resource_requeues += 1
                 self._requeue(sim_idx)
             return
         # finished (or failed), possibly before a prediction cancel took effect
@@ -375,6 +415,7 @@ class Replica:
         retries = self._retry_counts.get(sim_idx, 0)
         if retries < self.max_retries:
             self._retry_counts[sim_idx] = retries + 1
+            self.n_retries += 1
             self.logger.warning(
                 f"{self.name}: sim {sim_idx} failed (attempt {retries + 1}"
                 f"/{self.max_retries}, re-queuing): {exc}"
@@ -585,7 +626,12 @@ class Replica:
                 await asyncio.gather(*self.registered_sims.values(), return_exceptions=True)
         return {
             "completed": len(self.completed_sims),
+            "finished": len(self.finished_sims),
+            "killed": len(self.completed_sims - self.finished_sims),
             "failed": len(self.failed_sims),
+            "seeded": self.total_num_sim - self.initial_num_sim,
+            "retries": self.n_retries,
+            "requeued": self.n_resource_requeues,
             "trainings": self.iteration,
         }
 
@@ -611,6 +657,10 @@ async def run_miniapp(cfg):
         try:
             async with app, flow.workflow_scope("ddsim"):
                 await miniapp_workflow(cfg, flow, logger)
+        except Exception as exc:
+            # printed: under Dragon the log and the traceback may not be shown
+            print(f"\nDDSim run FAILED: {type(exc).__name__}: {exc}", flush=True)
+            raise
         finally:
             try:
                 await flow.shutdown()
@@ -639,14 +689,8 @@ async def miniapp_workflow(cfg, flow, logger):
     for run in done:
         if not run.cancelled() and run.exception() is not None:
             raise run.exception()
-    for replica, run in zip(replicas, runs):
-        result = run.result()
-        logger.info(
-            f"{replica.name}: {result['completed']} sims completed, "
-            f"{result['failed']} failed, {result['trainings']} training round(s)"
-        )
-        if result["failed"]:
-            logger.warning(f"{replica.name}: {result['failed']} sim(s) failed on every attempt")
+    results = {replica.name: run.result() for replica, run in zip(replicas, runs)}
+    print(format_report(results, cfg), flush=True)
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="DDSim (AI-steered ensemble) Mini-App")

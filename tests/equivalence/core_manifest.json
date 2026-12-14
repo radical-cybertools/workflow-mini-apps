@@ -29,6 +29,10 @@
     "        try:",
     "            async with app, flow.workflow_scope(\"ddsim\"):",
     "                await miniapp_workflow(cfg, flow, logger)",
+    "        except Exception as exc:",
+    "            # printed: under Dragon the log and the traceback may not be shown",
+    "            print(f\"\\nDDSim run FAILED: {type(exc).__name__}: {exc}\", flush=True)",
+    "            raise",
     "        finally:",
     "            try:",
     "                await flow.shutdown()",
@@ -44,8 +48,8 @@
     "    asyncio.run(run_miniapp(cfg))"
    ],
    "segments": {
-    "core": "8ad51aec0f469ff7d63564df7369290fc02cbb94c6ef0db7367a1e19d24e8fe2",
-    "helpers": "b300414509ebe3a2aeec0751f219e03ac81de30bfbcbdb4ff0dc58b9c8edf556",
+    "core": "264725be236ab32b3045230bf959f969484cecd322a8bad6c3a75830d0a251d0",
+    "helpers": "2061ebb2533ec42acebffc701f0cba16bd38a4085cd9003bde16bcd184788757",
     "main_head": "e5dbd4094496166474110b7bd671e6c5d86723c5dc1599f11033c69365b3c735",
     "main_tail": "f552e3c408b2048b426835e826da23086049ff0acb9812a10eab8dd8f61028e7",
     "prologue": "5d22e787a0f0540d3459d00339c040794eef17cf24fd9ec9038858c26b5b0aba"

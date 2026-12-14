@@ -87,9 +87,12 @@ stops with an error.
   `$ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`.
   Otherwise every task starts one thread per core of the node, and with many tasks
   running at once the job runs out of threads: the run slows to a crawl or stalls.
-- Dragon does not show the script's log lines, only `DONE in ...` at the end. To check
-  a run, count the task files and the tasks that failed in the newest session:
-  `$ S=$(ls -td asyncflow.session.*/ | head -1); ls $S | wc -l; grep -l Traceback $S/*.stderr | wc -l`
+- Dragon does not show the script's log lines. At the end of a run the script prints
+  a report (on every backend): per campaign, the simulations that ran to the end, were
+  killed by prediction, failed, were seeded by selection, re-run or re-queued, and the
+  training rounds, then `result: OK` or how many simulations failed. A run that stops
+  with an error prints `DDSim run FAILED: ...`. The task files are in the newest
+  `asyncflow.session.*/` directory: `task.*.stderr` holds a failed task's traceback.
 - After an interrupted Dragon run, start a new job (`exit`, then `srun` again) before
   the next run: Dragon processes left on the node can break it. `dragon-cleanup`
   connects to the nodes over ssh, which a cluster may not allow.
