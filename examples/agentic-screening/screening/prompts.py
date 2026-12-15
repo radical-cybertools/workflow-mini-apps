@@ -8,6 +8,8 @@ With `bench.report_receipt` the `report` tool's line says it returns a receipt, 
 asks the agent to reply with that receipt instead of the word DONE (`last_step`). Without it, the
 prompt is the one before that knob, word for word."""
 
+import json
+
 from .benchmark import Benchmark
 from .physics import D_RANGE, T_RANGE, Candidate, reference
 
@@ -127,7 +129,30 @@ def system_prompt(bench: Benchmark) -> str:
 
 
 def task_message(c: Candidate, bench: Benchmark) -> str:
+    """Make every candidate's supplied inputs explicit, independently of the agent engine.
+
+    Some models ask for a material identifier even when it appears in the task.
+    Repeat the actual candidate ID in a labeled field and, when needed, the lookup
+    instruction. No simulation results or receipt are supplied.
+    """
     if bench.lookup_calls == 0:
         t, d = reference(c, bench)
-        return TASK_WITH_START.format(cid=c.cid, target=c.target, t=t, d=d)
-    return TASK.format(cid=c.cid, target=c.target)
+        original = TASK_WITH_START.format(cid=c.cid, target=c.target, t=t, d=d)
+        first_action = "Call simulate with the starting conditions provided above."
+    else:
+        original = TASK.format(cid=c.cid, target=c.target)
+        first_action = (
+            "The lookup tool's material argument must equal MATERIAL_ID exactly. "
+            f"Call lookup_reference now with material={json.dumps(c.cid)}."
+        )
+    return (
+        "SCREENING TASK — ALL REQUIRED STARTING INPUTS ARE PROVIDED\n"
+        f"MATERIAL_ID: {c.cid}\n"
+        f"TARGET_PROPERTY: {c.target}\n\n"
+        + original
+        + "\n\nThe material identifier is the literal value in MATERIAL_ID above. "
+        "It is already provided; do not ask the user for it or for permission to begin. "
+        + first_action
+        + "\nExecute the tool call rather than describing it, then continue the workflow "
+        "in the system instructions. Do not invent tool results or a report receipt."
+    )
